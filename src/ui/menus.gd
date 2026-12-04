@@ -824,6 +824,22 @@ func _build_pause() -> void:
 	v.add_theme_constant_override("separation", 12)
 	center.add_child(v)
 	v.add_child(_label("Paused", 40, UiStyle.WHITE, "black"))
+	# This run's contracts (the HUD shows only the nearest one while driving).
+	var ct: Contracts = game.get("contracts")
+	if ct and ct.running and not ct.active.is_empty():
+		v.add_child(_label("CONTRACTS", 12, UiStyle.AMBER, "black"))
+		for cd in ct.active:
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 14)
+			var nm := _label(str(cd["label"]), 16, UiStyle.WHITE, "bold")
+			nm.size_flags_horizontal = SIZE_EXPAND_FILL
+			row.add_child(nm)
+			row.add_child(_label("%d%%" % int(round(float(cd["progress"]) * 100.0)), 14, UiStyle.DIM, "bold"))
+			row.add_child(_label("$%d" % int(cd["cash"]), 14, UiStyle.AMBER, "black"))
+			v.add_child(row)
+		var gap := Control.new()
+		gap.custom_minimum_size = Vector2(0, 6)
+		v.add_child(gap)
 	v.add_child(_btn("Resume", func(): game.resume(), true))
 	v.add_child(_btn("Restart", func(): game.state = game.State.BUSTED; game.start_run()))
 	v.add_child(_btn("Settings", func(): _back_to = "pause"; show_screen("settings")))

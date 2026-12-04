@@ -1,12 +1,14 @@
 class_name Hud
 extends Control
-## In-run HUD. Only what you need while driving, in the corners, inside the
-## device's safe area:
-##   top-left   survival time, heat bars, units in pursuit
-##   top-centre score and chain multiplier, event call-outs, radio line
+## In-run HUD (next-gen redesign 2026-12-04). Only what you need while
+## driving, in the corners, inside the device's safe area, with one visual
+## motif – the police lightbar (siren red / siren blue):
+##   top-left   survival time over a lightbar heat meter, units as one figure,
+##              the ONE contract closest to done (the rest wait in Pause)
+##   top-centre score and chain multiplier, short call-outs, dispatch line
 ##   top-right  minimap (police dots, roadblocks, helicopter)
-##   bottom-centre speed, gear, damage and nitro
-##   centre     bust meter (only while it's filling), roadblock warning
+##   bottom-centre arc speedometer (speed, gear), body bar, nitro, repairs
+##   centre     bust meter (only while it's filling), warnings
 ## Drawn immediate-mode (one control, no node soup).
 
 var game: Node
@@ -161,20 +163,28 @@ func _draw_coach(vp: Vector2) -> void:
 func _draw_contracts(s: Rect2) -> void:
 	if contracts == null or not contracts.running or contracts.active.is_empty():
 		return
-	var x := s.position.x + (62.0 if touch_mode else 0.0)
-	var y := s.position.y + 112.0
-	UiStyle.text(self, Vector2(x, y), "CONTRACTS", 11, UiStyle.AMBER, "black")
-	y += 8.0
+	# One contract at a time: the one nearest to done (or the one that just
+	# moved). The full list lives in the pause menu – three cards down the
+	# left edge were the busiest part of the screen.
+	var best: Dictionary = contracts.active[0]
 	for c in contracts.active:
-		var f: float = c["flash"]
-		var r := Rect2(x - 6, y + 2, 214, 34)
-		UiStyle.pill(self, r, Color(UiStyle.AMBER, 0.35 * f) if f > 0.0 else Color(UiStyle.INK, 0.85 if Settings.high_contrast_hud else 0.42))
-		UiStyle.text(self, Vector2(x + 2, y + 19), str(c["label"]), 13, UiStyle.WHITE, "bold")
-		var k: float = c["progress"]
-		draw_rect(Rect2(x + 2, y + 26, 160, 4), Color(1, 1, 1, 0.15))
-		draw_rect(Rect2(x + 2, y + 26, 160 * k, 4), UiStyle.AMBER)
-		UiStyle.text(self, Vector2(x + 170, y + 31), "$%d" % int(c["cash"]), 11, UiStyle.DIM, "bold")
-		y += 39.0
+		if float(c["flash"]) > float(best["flash"]) or (float(best["flash"]) <= 0.0 and float(c["progress"]) > float(best["progress"])):
+			best = c
+	var x := s.position.x + (62.0 if touch_mode else 0.0)
+	var y := s.position.y + 98.0
+	var f: float = best["flash"]
+	var label := str(best["label"])
+	var lw := UiStyle.text_width(label, 13, "bold")
+	var cash := "$%d" % int(best["cash"])
+	var w := maxf(lw + UiStyle.text_width(cash, 12, "black") + 30.0, 150.0)
+	UiStyle.pill(self, Rect2(x - 8, y, w, 30), Color(UiStyle.AMBER, 0.32 * f) if f > 0.0 else Color(UiStyle.INK, 0.85 if Settings.high_contrast_hud else 0.38))
+	UiStyle.text(self, Vector2(x + 2, y + 19), label, 13, UiStyle.WHITE, "bold")
+	UiStyle.text(self, Vector2(x + w - 8 - UiStyle.text_width(cash, 12, "black") - 6, y + 19), cash, 12, UiStyle.AMBER, "black")
+	var k: float = best["progress"]
+	draw_rect(Rect2(x + 2, y + 25, w - 20, 2), Color(1, 1, 1, 0.12))
+	draw_rect(Rect2(x + 2, y + 25, (w - 20) * k, 2), UiStyle.AMBER)
+	if contracts.active.size() > 1:
+		UiStyle.text(self, Vector2(x + 2, y + 46), "+%d MORE IN PAUSE" % (contracts.active.size() - 1), 10, Color(UiStyle.WHITE, 0.4), "bold")
 
 
 func flash(c: Color, amount := 0.35) -> void:
@@ -273,7 +283,7 @@ func _draw() -> void:
 		var hx := s.position.x + (62.0 if touch_mode else 0.0)
 		UiStyle.pill(self, Rect2(hx - 10, s.position.y - 4, 230, 104), Color(0, 0, 0, 0.72))
 		UiStyle.pill(self, Rect2(vp.x * 0.5 - 110, s.position.y - 2, 220, 46), Color(0, 0, 0, 0.72))
-		UiStyle.pill(self, Rect2(vp.x * 0.5 - 104, s.end.y - 92, 208, 96), Color(0, 0, 0, 0.72))
+		UiStyle.pill(self, Rect2(vp.x * 0.5 - 84, s.end.y - 124, 168, 128), Color(0, 0, 0, 0.72))
 	_draw_time_heat(s)
 	_draw_score(s, vp)
 	_draw_speed(s, vp)
@@ -290,15 +300,22 @@ func _draw() -> void:
 		UiStyle.text(self, Vector2(vp.x * 0.5 - w3 * 0.5, y3), _done_pop, 22, Color(UiStyle.INK, a3), "black")
 	if _warn_t > 0.0:
 		var a := clampf(_warn_t * 2.0, 0.0, 1.0)
-		var w := UiStyle.text_width(_warn, 34, "black")
+		var w := UiStyle.text_width(_warn, 26, "black")
 		var y := vp.y * 0.3
-		UiStyle.pill(self, Rect2(vp.x * 0.5 - w * 0.5 - 28, y - 36, w + 56, 50), Color(0.5, 0.03, 0.05, 0.72 * a))
-		UiStyle.text(self, Vector2(vp.x * 0.5 - w * 0.5, y), _warn, 34, Color(UiStyle.WHITE, a), "black")
+		var wr := Rect2(vp.x * 0.5 - w * 0.5 - 24, y - 30, w + 48, 42)
+		UiStyle.pill(self, wr, Color(0.06, 0.02, 0.03, 0.66 * a))
+		# Lightbar edge: red and blue halves under the warning.
+		draw_rect(Rect2(wr.position.x + 14, wr.end.y - 3, (wr.size.x - 28) * 0.5, 2), Color(UiStyle.RED, a))
+		draw_rect(Rect2(wr.position.x + 14 + (wr.size.x - 28) * 0.5, wr.end.y - 3, (wr.size.x - 28) * 0.5, 2), Color(UiStyle.BLUE, a))
+		UiStyle.text(self, Vector2(vp.x * 0.5 - w * 0.5, y), _warn, 26, Color(UiStyle.WHITE, a), "black")
 	if _radio_t > 0.0 and _radio != "":
 		var a2 := clampf(_radio_t, 0.0, 1.0)
-		var line := "DISPATCH  " + _radio
-		var w2 := UiStyle.text_width(line, 15, "semibold")
-		UiStyle.text(self, Vector2(vp.x * 0.5 - w2 * 0.5, s.position.y + 108), line, 15, Color(0.75, 0.85, 1.0, 0.9 * a2), "semibold")
+		var w2 := UiStyle.text_width(_radio, 13, "semibold")
+		var tw := UiStyle.text_width("DISPATCH", 10, "black")
+		var rx := vp.x * 0.5 - (w2 + tw + 10.0) * 0.5
+		var ry2 := s.end.y - 150.0
+		UiStyle.text(self, Vector2(rx, ry2), "DISPATCH", 10, Color(UiStyle.BLUE.lightened(0.3), 0.95 * a2), "black")
+		UiStyle.text(self, Vector2(rx + tw + 10.0, ry2), _radio, 13, Color(0.82, 0.88, 1.0, 0.85 * a2), "semibold")
 	if perf:
 		UiStyle.text(self, Vector2(s.position.x, s.end.y - 4), _perf_text, 13, UiStyle.DIM, "semibold")
 
@@ -307,29 +324,33 @@ func _draw_time_heat(s: Rect2) -> void:
 	var x := s.position.x + (62.0 if touch_mode else 0.0)
 	var y := s.position.y
 	var t: float = score.time if score else 0.0
-	UiStyle.text(self, Vector2(x, y + 40), UiStyle.time_str(t), 42, UiStyle.WHITE, "black")
+	UiStyle.text(self, Vector2(x, y + 38), UiStyle.time_str(t), 40, UiStyle.WHITE, "black")
 	if arena:
 		_draw_battle(x, y + 52)
 		return
-	# Heat: six bars, blue to red; beyond 6 the number keeps climbing.
+	# Heat: the police lightbar. Six cells, lit red/blue alternately as heat
+	# climbs, flashing in turn like a real bar; past six the figure climbs.
 	var h: int = director.heat if director else 1
-	var bx := x
-	var by := y + 52
-	UiStyle.text(self, Vector2(bx, by + 13), "HEAT", 12, UiStyle.DIM, "bold")
-	bx += 40
+	var by := y + 50.0
+	var cw := 17.0
+	var ph := fmod(Time.get_ticks_msec() * 0.0045, 2.0)
 	for i in 6:
 		var on := i < h
-		var col := UiStyle.BLUE.lerp(UiStyle.RED, i / 5.0)
-		if not on:
-			col = Color(1, 1, 1, 0.14)
-		var hh := 8.0 + i * 2.0
+		var col := (UiStyle.RED if i % 2 == 0 else UiStyle.BLUE) if on else Color(1, 1, 1, 0.13)
+		if on and director and director.active:
+			# The lit cells strobe in two groups, a hint of a real lightbar.
+			var grp := (i % 2 == 0) == (ph < 1.0)
+			col = col.lightened(0.28) if grp else col.darkened(0.18)
 		var pulse := _heat_pulse * (1.0 if i == mini(h, 6) - 1 else 0.0)
-		draw_rect(Rect2(bx + i * 11, by + 16 - hh - pulse * 4.0, 8, hh + pulse * 4.0), col)
-	if h > 6:
-		UiStyle.text(self, Vector2(bx + 70, by + 15), "%d" % h, 18, UiStyle.RED, "black")
+		var r := Rect2(x + i * (cw + 3.0), by - pulse * 2.0, cw, 6.0 + pulse * 4.0)
+		draw_rect(r, col)
+	var lx := x + 6.0 * (cw + 3.0) + 6.0
+	UiStyle.text(self, Vector2(lx, by + 7.5), ("HEAT %d" % h) if h <= 6 else ("HEAT %d" % h), 12, UiStyle.RED if h > 6 else UiStyle.DIM, "black")
 	if director and director.active:
 		var n := director.alive_count()
-		UiStyle.text(self, Vector2(x, by + 36), "%d UNITS IN PURSUIT" % n, 12, Color(0.75, 0.85, 1.0, 0.8), "bold")
+		# Units: one figure and a beacon dot, not a sentence.
+		draw_circle(Vector2(x + 4, by + 23), 3.5, UiStyle.BLUE.lerp(UiStyle.RED, 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.009)))
+		UiStyle.text(self, Vector2(x + 14, by + 28), "%d UNIT%s" % [n, "" if n == 1 else "S"], 12, Color(0.78, 0.86, 1.0, 0.85), "bold")
 
 
 func _draw_countdown(vp: Vector2) -> void:
@@ -371,30 +392,30 @@ func _draw_score(s: Rect2, vp: Vector2) -> void:
 		return
 	var cx := vp.x * 0.5
 	var txt := UiStyle.thousands(int(_shown_score))
-	var w := UiStyle.text_width(txt, 34, "black")
-	UiStyle.text(self, Vector2(cx - w * 0.5, s.position.y + 34), txt, 34, UiStyle.WHITE, "black")
+	var w := UiStyle.text_width(txt, 32, "black")
+	UiStyle.text(self, Vector2(cx - w * 0.5, s.position.y + 32), txt, 32, UiStyle.WHITE, "black")
 	if score.chain > 1.01:
-		var ct := "x%.1f" % score.chain
-		var cw := UiStyle.text_width(ct, 22, "black")
-		var r := Rect2(cx + w * 0.5 + 12, s.position.y + 10, cw + 18, 30)
+		var ct := "×%.1f" % score.chain
+		var cw := UiStyle.text_width(ct, 18, "black")
+		var r := Rect2(cx + w * 0.5 + 10, s.position.y + 10, cw + 16, 26)
 		UiStyle.pill(self, r, Color(UiStyle.AMBER, 0.95))
-		UiStyle.text(self, r.position + Vector2(9, 23), ct, 22, UiStyle.INK, "black")
+		UiStyle.text(self, r.position + Vector2(8, 20), ct, 18, UiStyle.INK, "black")
 		# Chain timer.
 		var k := clampf(score.chain_t / ScoreKeeper.CHAIN_WINDOW, 0.0, 1.0)
 		draw_rect(Rect2(r.position.x, r.end.y + 3, r.size.x * k, 3), UiStyle.AMBER)
 	# Event call-outs.
-	var y := s.position.y + 64
-	for e in _events:
+	var y := s.position.y + 58
+	for e in _events.slice(0, 3):
 		var age: float = e[3]
 		var a := clampf(1.0 - (age - 1.6) / 0.6, 0.0, 1.0)
 		var pop := 1.0 + maxf(0.0, 0.25 - age) * 1.6
-		var size := int(20 * pop) if e == _events[0] else 16
+		var size := int(18 * pop) if e == _events[0] else 14
 		var label: String = e[0]
 		var line := label if int(e[1]) <= 0 else "%s  +%s" % [label, UiStyle.thousands(int(e[1]))]
 		var lw := UiStyle.text_width(line, size, "black")
 		var col := UiStyle.AMBER if int(e[1]) > 0 else UiStyle.RED
-		UiStyle.text(self, Vector2(cx - lw * 0.5, y + size), line, size, Color(col, a), "black")
-		y += size + 6
+		UiStyle.text(self, Vector2(cx - lw * 0.5, y + size), line, size, Color(col, a * (1.0 if e == _events[0] else 0.7)), "black")
+		y += size + 5
 
 
 func _draw_speed(s: Rect2, vp: Vector2) -> void:
@@ -402,33 +423,54 @@ func _draw_speed(s: Rect2, vp: Vector2) -> void:
 	var by := s.end.y
 	var kmh := int(round(player.speed * 3.6))
 	var t := str(kmh)
-	var w := UiStyle.text_width(t, 54, "black")
-	UiStyle.text(self, Vector2(cx - w * 0.5, by - 34), t, 54, UiStyle.WHITE, "black")
-	UiStyle.text(self, Vector2(cx + w * 0.5 + 6, by - 36), "KM/H", 12, UiStyle.DIM, "bold")
-	UiStyle.text(self, Vector2(cx + w * 0.5 + 6, by - 52), "G%d" % player.gear, 12, UiStyle.DIM, "bold")
+	# Arc speedometer: a 240° sweep round the figure, filled to the car's
+	# top speed, warming to amber near the top and red past it (nitro).
+	var gc := Vector2(cx, by - 58)
+	var gr := 50.0
+	var top_kmh := maxf(float(player.spec.get("top_speed", 50.0)) * 3.6, 60.0)
+	var k := clampf(float(kmh) / top_kmh, 0.0, 1.1)
+	var a0 := deg_to_rad(150.0)
+	var sweep := deg_to_rad(240.0)
+	draw_arc(gc, gr, a0, a0 + sweep, 48, Color(1, 1, 1, 0.12), 4.0, true)
+	if k > 0.005:
+		var gcol := UiStyle.WHITE.lerp(UiStyle.AMBER, smoothstep(0.75, 0.95, k)).lerp(UiStyle.RED, smoothstep(1.0, 1.08, k))
+		draw_arc(gc, gr, a0, a0 + sweep * minf(k, 1.0), 48, gcol, 4.0, true)
+	for i in 9:   # ticks every eighth of the sweep
+		var ang := a0 + sweep * i / 8.0
+		var d := Vector2(cos(ang), sin(ang))
+		draw_line(gc + d * (gr + 5.0), gc + d * (gr + (9.0 if i % 2 == 0 else 7.0)), Color(1, 1, 1, 0.28), 1.5, true)
+	var w := UiStyle.text_width(t, 40, "black")
+	UiStyle.text(self, Vector2(cx - w * 0.5, gc.y + 12), t, 40, UiStyle.WHITE, "black")
+	var unit := "KM/H"
+	var uw := UiStyle.text_width(unit, 10, "bold")
+	UiStyle.text(self, Vector2(cx - uw * 0.5, gc.y + 28), unit, 10, UiStyle.DIM, "bold")
+	var gt := "R" if player.forward_speed < -0.5 else str(player.gear)
+	var gw := UiStyle.text_width(gt, 14, "black")
+	UiStyle.text(self, Vector2(cx - gw * 0.5, gc.y - 22), gt, 14, Color(UiStyle.AMBER, 0.9), "black")
 	# Damage: a bar that drains (the engine never dies, the bodywork does),
 	# a top-down diagram of the panels, and the way to the nearest repair.
-	var bw := 180.0
+	var bw := 150.0
 	var bx := cx - bw * 0.5
-	var bar_y := by - 22
-	draw_rect(Rect2(bx, bar_y, bw, 5), Color(1, 1, 1, 0.14))
+	var bar_y := by - 6
+	draw_rect(Rect2(bx, bar_y, bw, 3), Color(1, 1, 1, 0.14))
 	var hcol := UiStyle.WHITE.lerp(UiStyle.AMBER, clampf((0.8 - player.health) * 2.5, 0.0, 1.0)).lerp(UiStyle.RED, clampf((0.45 - player.health) * 3.0, 0.0, 1.0))
-	draw_rect(Rect2(bx, bar_y, bw * player.health, 5), hcol)
+	draw_rect(Rect2(bx, bar_y, bw * player.health, 3), hcol)
 	var lost := player.parts_lost()
 	var lbl := "BODY" if player.health > 0.45 else "HEAVY DAMAGE"
 	if lost > 0:
 		lbl = "%s · %d PANEL%s OFF" % [lbl, lost, "" if lost == 1 else "S"]
 	if player.puncture > 0.0:
 		lbl = "TYRES SHREDDED"
-	UiStyle.text(self, Vector2(bx, bar_y + 18), lbl, 11, Color(hcol, 0.8), "bold")
-	_draw_car_diagram(Vector2(bx - 40, by - 66))
+	if player.health < 0.995 or lost > 0 or player.puncture > 0.0:
+		UiStyle.text(self, Vector2(bx, bar_y - 6), lbl, 10, Color(hcol, 0.8), "bold")
+	_draw_car_diagram(Vector2(cx - 112, by - 74))
 	if repairs and repairs.active and (player.health < 0.9 or lost > 0 or player.puncture > 0.0):
 		var rp := repairs.nearest(player.global_position)
 		if rp != Vector3.INF:
 			var dist := player.global_position.distance_to(rp)
 			var rt := "REPAIR  %d m" % int(dist)
 			var rw := UiStyle.text_width(rt, 13, "black")
-			var ry := bar_y + 40
+			var ry := gc.y - 76
 			var a := 0.65 + 0.35 * sin(Time.get_ticks_msec() * 0.006) if player.health < 0.5 else 0.85
 			UiStyle.text(self, Vector2(cx - rw * 0.5 + 10, ry), rt, 13, Color(UiStyle.GREEN, a), "black")
 			# Arrow toward it, relative to where the camera looks.
@@ -447,10 +489,9 @@ func _draw_speed(s: Rect2, vp: Vector2) -> void:
 	if kit and not touch_mode:
 		_draw_kit_keys(s)
 	if float(player.spec.get("nitro", 0.0)) > 0.0:
-		var nx := bx + bw - 60
-		UiStyle.text(self, Vector2(nx - 4, bar_y + 18), "NITRO", 11, UiStyle.BLUE, "bold")
-		draw_rect(Rect2(nx + 36, bar_y + 10, 28, 4), Color(1, 1, 1, 0.14))
-		draw_rect(Rect2(nx + 36, bar_y + 10, 28 * player.nitro_amount, 4), UiStyle.BLUE)
+		# Nitro: an inner arc on the gauge, siren blue.
+		draw_arc(gc, gr - 8.0, a0, a0 + sweep, 40, Color(UiStyle.BLUE, 0.18), 3.0, true)
+		draw_arc(gc, gr - 8.0, a0, a0 + sweep * player.nitro_amount, 40, UiStyle.BLUE, 3.0, true)
 
 
 ## Top-down outline of the car, one block per panel: white when fine,
