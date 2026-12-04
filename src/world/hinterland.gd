@@ -11,14 +11,14 @@ extends Node3D
 ##
 ## height_at() is pure (no scene access) so tests/tools can sample it.
 
-const BAY_C := Vector2(-80.0, 0.0)   # bay ellipse centre (x, z)
-const BAY_R := Vector2(1950.0, 1450.0)
+const BAY_C := Vector2(-80.0, 420.0)   # bay ellipse centre (x, z): south far enough for Skyport Island
+const BAY_R := Vector2(2000.0, 1960.0)
 const EXTENT := Rect2(-5600.0, -4600.0, 9800.0, 9200.0)
 const CELL := 45.0
 ## Trees on the foothills facing the city (instanced cones), so the hills'
 ## outline and slopes read as land, not a smooth sheet.
-const TREES := 5200
-const TREE_REACH := 3300.0          # m from the bay centre
+const TREES := 3200
+const TREE_REACH := 4400.0          # m from the bay centre
 const SEA_Y := -1.6
 
 
@@ -26,19 +26,49 @@ const SEA_Y := -1.6
 static func height_at(x: float, z: float) -> float:
 	var q := Vector2((x - BAY_C.x) / BAY_R.x, (z - BAY_C.y) / BAY_R.y)
 	var r := q.length()
-	# Metres outside the bay's shoreline (roughly; the ellipse is stretched).
-	var noise_r := 0.06 * (_fbm(Vector2(x, z) * 0.0011, 3) - 0.5)
+	var ang := atan2(q.y, q.x)                    # 0 = east, ±PI = west, +PI/2 = south
+	# The bay's shore, not an ellipse: broad bulges round it (smooth in the
+	# angle, no seam) and fjord-like inlets cutting into the land. Both only
+	# ever push the shore outward, so the islands keep their open water.
+	var dirv := Vector2(cos(ang), sin(ang))
+	var lobes := clampf((_fbm(dirv * 2.4 + Vector2(3.3, 1.1), 3) - 0.4) * 1.7, 0.0, 0.5)
+	var inl := clampf((_fbm(Vector2(x, z) * 0.0009 + Vector2(5.0, 2.0), 3) - 0.44) * 2.6, 0.0, 1.0)
+	var noise_r := 0.02 * (_fbm(Vector2(x, z) * 0.0011, 3) - 0.5) + lobes + 0.45 * inl * inl
 	var out := (r - 1.0 - noise_r) * minf(BAY_R.x, BAY_R.y)
 	if out < -40.0:
 		return -30.0
-	var ang := atan2(q.y, q.x)                    # 0 = east, ±PI = west
 	var west := clampf(-cos(ang), 0.0, 1.0)       # 1 behind Westbank
 	var east := clampf(cos(ang), 0.0, 1.0)
-	# Open sea to the east: the land falls away there.
-	var lift := 1.0 - smoothstep(0.35, 0.85, east)
+	var south := clampf(sin(ang), 0.0, 1.0)
+	# Open sea to the east, and a wide sound out to the south past Skyport:
+	# the land falls away there (no ring of hills round the bay).
+	# (Noise on where it opens, so those coasts wind instead of running out
+	# along straight radial lines.)
+	var en := east + 0.4 * (_fbm(Vector2(x, z) * 0.00035 + Vector2(7.0, 3.0), 2) - 0.5)
+	var sn := south + 0.4 * (_fbm(Vector2(x, z) * 0.00035 + Vector2(1.0, 9.0), 2) - 0.5)
+	var wn := west + 0.5 * (_fbm(Vector2(x, z) * 0.0005 + Vector2(4.0, 6.0), 2) - 0.5)
+	var lift := (1.0 - smoothstep(0.3, 0.68, en)) * (1.0 - smoothstep(0.5, 0.82, sn) * (1.0 - smoothstep(0.05, 0.45, wn)))
+	# Open sea south of Skyport (2026-11-17, the user's sketch): no land
+	# below the airport island east of the western mainland, whose coast
+	# winds on south (noisy edges, not a ruled line).
+	var so := smoothstep(1400.0, 1850.0, z + 260.0 * (_fbm(Vector2(x, z) * 0.0006 + Vector2(2.0, 8.0), 2) - 0.5)) \
+		* smoothstep(-1800.0, -1350.0, x + 560.0 * (_fbm(Vector2(x, z) * 0.0011 + Vector2(9.0, 1.0), 3) - 0.5))
+	lift *= 1.0 - so
 	var peak := lerpf(360.0, 1150.0, pow(west, 1.4))
+	# Separate massifs, not one even wall: a slow noise lifts some stretches
+	# into high peaks and drops others to saddles, and river valleys cut in
+	# toward the bay at irregular spacing (only the mountain part – the
+	# shoreline and foothills stay exactly where they were).
+	var xz := Vector2(x, z)
+	var mass := 0.68 + 0.6 * _fbm(xz * 0.00024 + Vector2(4.7, 1.9), 3)
+	var vph := ang * 5.0 + 4.5 * _fbm(xz * 0.00035 + Vector2(2.3, 8.1), 2)
+	var valley := lerpf(0.68, 1.0, smoothstep(0.02, 0.45, absf(sin(vph))))
+	peak *= mass * valley
 	var rise := smoothstep(0.0, 1.0, clampf(out / lerpf(1400.0, 1900.0, west), 0.0, 1.0))
-	var ridges := 0.55 + 0.75 * _ridged(Vector2(x, z) * 0.00042)
+	# (Domain-warped: ridgelines wander and branch instead of running in
+	# parallel with the shore.)
+	var warp := Vector2(_fbm(xz * 0.0006, 2), _fbm(xz * 0.0006 + Vector2(9.2, 3.4), 2)) - Vector2(0.5, 0.5)
+	var ridges := 0.45 + 0.95 * _ridged(xz * 0.00042 + warp * 1.4)
 	var hills := 30.0 * smoothstep(-40.0, 120.0, out) * (0.6 + _fbm(Vector2(x, z) * 0.004, 2))
 	# Spurs and gullies down the slopes (finer ridged noise, strongest on
 	# the steep middle of the rise), and knolls on the foothills: the land
@@ -91,7 +121,7 @@ static func _ridged(p: Vector2) -> float:
 	return s
 
 
-func _ready() -> void:
+static func _mesh_arrays() -> Array:
 	var nx := int(EXTENT.size.x / CELL) + 1
 	var nz := int(EXTENT.size.y / CELL) + 1
 	var hs := PackedFloat32Array()
@@ -135,6 +165,11 @@ func _ready() -> void:
 	arr[Mesh.ARRAY_VERTEX] = verts
 	arr[Mesh.ARRAY_NORMAL] = normals
 	arr[Mesh.ARRAY_INDEX] = idx
+	return arr
+
+
+func build() -> void:
+	var arr: Array = await LoadPacer.run(get_tree(), _mesh_arrays)
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 	var mi := MeshInstance3D.new()
@@ -183,7 +218,7 @@ func _trees() -> void:
 		# A clump of 3-6 round this spot.
 		for k in rng.randi_range(3, 6):
 			var q := Vector2(x, z) + Vector2(rng.randf_range(-22.0, 22.0), rng.randf_range(-22.0, 22.0))
-			var s := rng.randf_range(0.75, 1.45) * lerpf(1.0, 0.7, smoothstep(250.0, 500.0, h))
+			var s := rng.randf_range(0.50, 0.90) * lerpf(1.0, 0.7, smoothstep(250.0, 500.0, h))
 			xfs.append(Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(s, s * rng.randf_range(0.85, 1.25), s)),
 				Vector3(q.x, height_at(q.x, q.y) - 1.0, q.y)))
 	var mm := MultiMesh.new()
@@ -193,17 +228,15 @@ func _trees() -> void:
 	mm.instance_count = xfs.size()
 	for i in xfs.size():
 		mm.set_instance_transform(i, xfs[i])
-		var g := rng.randf_range(0.75, 1.15)
-		mm.set_instance_color(i, Color(0.13 * g, 0.21 * g, 0.12 * g))
+		var g := rng.randf_range(0.85, 1.0)
+		mm.set_instance_color(i, Color(g, g, g))
 	var mi := MultiMeshInstance3D.new()
 	mi.name = "Trees"
 	mi.multimesh = mm
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.roughness = 0.95
-	mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://src/world/shaders/hinterland.gdshader")
+	mat.set_shader_parameter("backdrop_trees", true)
 	mi.material_override = mat
 	add_child(mi)
 
@@ -228,6 +261,6 @@ static func _tree_mesh() -> ArrayMesh:
 			# (Lighter toward the tip: sunlit crowns, shaded skirts.)
 			for v: Vector3 in [p0, tip, p1]:
 				st.set_normal((n + Vector3.UP * 0.3).normalized())
-				st.set_color(Color.WHITE * lerpf(0.75, 1.25, v.y / 18.0))
+				st.set_color(Color.WHITE * lerpf(0.90, 1.0, v.y / 18.0))
 				st.add_vertex(v)
 	return st.commit()

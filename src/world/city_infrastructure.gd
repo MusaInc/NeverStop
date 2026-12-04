@@ -2,23 +2,117 @@ class_name CityInfrastructure
 extends RefCounted
 ## Designed connections and public spaces, using the existing batched kit.
 
+static func _bridge_landing_cut(l: CityLayout) -> PackedVector2Array:
+	var first: Dictionary = {}
+	for rb in l.roads.roundabouts:
+		if rb.c.x > 150.0 and rb.c.x < 400.0 and rb.c.y > -140.0:
+			first = rb
+	return PackedVector2Array() if first.is_empty() else CityRoads._circle(first.c, float(first.r) + float(first.w) * 0.5 + 0.5, 32)
+
+
+## Close only the ground-level carriageway east of the staggered cross street.
+## The bridge deck still needs the original centreline into the roundabout.
+static func close_bridge_underpass(l: CityLayout) -> void:
+	const ENTRANCE_X := 216.0
+	var diagonal: Dictionary = l.roads.by_name["diagonal"]
+	var axis: PackedVector2Array = diagonal["pts"]
+	var cut := _bridge_landing_cut(l)
+	if cut.is_empty():
+		return
+	var sections := Geometry2D.clip_polyline_with_polygon(axis, cut)
+	if sections.size() != 2:
+		return
+	var approach: PackedVector2Array = sections[0]
+	var west := PackedVector2Array()
+	var walk := PackedVector2Array()
+	for i in approach.size():
+		var p := approach[i]
+		if p.x < ENTRANCE_X:
+			west.append(p)
+			continue
+		if walk.is_empty():
+			var a := approach[i - 1]
+			var edge := a.lerp(p, inverse_lerp(a.x, p.x, ENTRANCE_X))
+			west.append(edge)
+			walk.append(edge)
+		walk.append(p)
+	if walk.size() < 10:
+		return
+	l.bridge_promenade = walk
+	diagonal["pts"] = west
+	var east := diagonal.duplicate()
+	# Keep the roundabout through alignment for the normal junction trimming.
+	var east_axis := PackedVector2Array([approach[-1]])
+	for p in axis:
+		if p.x > approach[-1].x:
+			east_axis.append(p)
+	east["pts"] = east_axis
+	east["id"] = l.roads.roads.size()
+	east["name"] = "diagonal_east"
+	l.roads.roads.append(east)
+	l.roads.by_name["diagonal_east"] = east
+
+
+static func bridge_walk(l: CityLayout) -> void:
+	var walk := l.bridge_promenade
+	if walk.is_empty():
+		return
+	var paving := PackedVector2Array()
+	for p in walk:
+		if p.x < 276.0:
+			paving.append(p)
+	var half := float(l.roads.by_name["diagonal"]["w"]) * 0.5
+	var poly := CityRoads._buffer(paving, half - 0.40)
+	l.blocks.append({"poly": poly, "holes": [], "district": "waterfront", "kind": "promenade",
+		"rot": 0.0, "pivot": paving[0], "level": NAN, "basin": Rect2()})
+	var k := l._kit("bridge_walk")
+	var forward := (walk[1] - walk[0]).normalized()
+	var side := Vector2(-forward.y, forward.x)
+	# Close the full former carriageway while leaving a clear line between posts on foot.
+	for i in range(-10, 11):
+		var q := walk[0] + forward * 0.75 + side * (i * 1.28)
+		var h := l.ground_y(q.x, q.y) + CityTerrain.KERB
+		l._ksolid(k, q.x - 0.095, q.y - 0.095, q.x + 0.095, q.y + 0.095, h - 0.25, h + 0.86, Color("#424b4a"))
+		l._ksolid(k, q.x - 0.099, q.y - 0.099, q.x + 0.099, q.y + 0.099, h + 0.68, h + 0.74, Color("#b7baab"), false)
+	# Seating and shade-tolerant planting frame two clear routes either side of the piers.
+	var yaw := atan2(forward.y, forward.x)
+	for i: int in [2, 5, 8]:
+		for s: float in [-1.0, 1.0]:
+			var q := walk[i] + side * s * 9.8
+			var p := Vector3(q.x, l.ground_y(q.x, q.y) + CityTerrain.KERB, q.y)
+			lawn(l, p, yaw, Vector2(4.4, 2.7))
+			var seat_xz := q - side * s * 2.35
+			var seat := Vector3(seat_xz.x, l.ground_y(seat_xz.x, seat_xz.y) + CityTerrain.KERB, seat_xz.y)
+			furniture(l, "bench", seat, -yaw + (PI if s < 0.0 else 0.0))
+			if i == 2:
+				var bin_xz := seat_xz + forward * 1.8
+				furniture(l, "bin", Vector3(bin_xz.x, l.ground_y(bin_xz.x, bin_xz.y) + CityTerrain.KERB, bin_xz.y), 0.0)
+	# End the central path where the underside draws close to the ground.
+	var end := walk[8]
+	var a := end - side * 8.5
+	var b := end + side * 8.5
+	var colour := Color("#62675f")
+	l._kbeam(k, Vector3(a.x, l.ground_y(a.x, a.y) + 0.64, a.y),
+		Vector3(b.x, l.ground_y(b.x, b.y) + 0.64, b.y), 0.48, 1.15, colour)
+
+
 static func bridge_landing(l: CityLayout) -> void:
 	var road: PackedVector2Array = l.roads.by_name.diagonal.pts
 	var path := PackedVector2Array()
 	# First roundabout is the ramp's at-grade destination; use the same cut
 	# as Traffic so its lanes meet the roundabout connectors exactly.
-	var first: Dictionary = {}
-	for rb in l.roads.roundabouts:
-		if rb.c.x > 150.0 and rb.c.x < 400.0 and rb.c.y > -140.0:
-			first = rb
-	if first.is_empty():
+	var cut := _bridge_landing_cut(l)
+	if cut.is_empty():
 		return
-	var cut := CityRoads._circle(first.c, float(first.r) + float(first.w) * 0.5 + 0.5, 32)
 	var sections := Geometry2D.clip_polyline_with_polygon(road, cut)
 	var approach: PackedVector2Array = sections[0]
+	# A straight lead-in off the bridge's square end (between the anchor
+	# housings) before the ramp bends onto the avenue: an angled first span
+	# left a wedge-shaped gap beside the deck's end.
 	path.append(Vector2(56.0, CityLayout.BRIDGE_Z))
+	path.append(Vector2(72.0, CityLayout.BRIDGE_Z))
 	for p in approach:
-		if p.x > 60.0:
+		if p.x > 84.0:
 			path.append(p)
 	var flat := RailNetwork._resample_open(path, 6.0)
 	var end := flat[-1]
@@ -33,35 +127,49 @@ static func bridge_landing(l: CityLayout) -> void:
 		l.bridge_ramp.append(Vector3(flat[i].x, y, flat[i].y))
 	var k := l._kit("island_bridge_approach")
 	var stone := Color(0.43, 0.44, 0.43)
-	var white := Color(0.76, 0.76, 0.70)
+	var along := l.bridge_ramp[0].x
+	var crossfall := PackedVector3Array()
+	for i in l.bridge_ramp.size():
+		var p := l.bridge_ramp[i]
+		var before := l.bridge_ramp[maxi(0, i - 1)]
+		var after := l.bridge_ramp[mini(l.bridge_ramp.size() - 1, i + 1)]
+		var incoming := Vector3(p.x - before.x, 0.0, p.z - before.z).normalized().cross(Vector3.UP)
+		var outgoing := Vector3(after.x - p.x, 0.0, after.z - p.z).normalized().cross(Vector3.UP)
+		var bisector := (incoming + outgoing).normalized()
+		crossfall.append(bisector * 10.0 / maxf(0.85, maxf(incoming.dot(bisector), outgoing.dot(bisector))))
 	for i in l.bridge_ramp.size() - 1:
 		var a := l.bridge_ramp[i]
 		var b := l.bridge_ramp[i + 1]
 		var d := (b - a).normalized()
 		var side := Vector3(-d.z, 0, d.x).normalized()
-		var ext := d * 0.08
-		l._kbeam(k, a - ext + Vector3.DOWN * 0.65, b + ext + Vector3.DOWN * 0.65, 20.0, 1.3, Color(0.15, 0.16, 0.17))
+		l._kdeck(k, a - crossfall[i], a + crossfall[i], b + crossfall[i + 1],
+			b - crossfall[i + 1], 1.3, Color(0.19, 0.19, 0.19), Vector2(along, along + a.distance_to(b)))
+		along += a.distance_to(b)
 		for sg: float in [-1.0, 1.0]:
-			var o := side * sg * 9.8
-			# End barriers before the junction mouth, leaving turning space.
+			# Mitred parapet endpoints matching the deck's crossfall so barriers meet seamlessly at bends.
 			if i < l.bridge_ramp.size() - 3:
-				l._kbeam(k, a + o + Vector3.UP * 0.5, b + o + Vector3.UP * 0.5, 0.35, 1.0, stone)
-			l._kbeam(k, a + side * sg * 8.4 + Vector3.UP * 0.025, b + side * sg * 8.4 + Vector3.UP * 0.025, 0.12, 0.02, white, false)
-			if i % 2 == 0:
-				l._kbeam(k, a + side * sg * 5.1 + Vector3.UP * 0.025, a.lerp(b, 0.5) + side * sg * 5.1 + Vector3.UP * 0.025, 0.12, 0.02, white, false)
-		l._kbeam(k, a + Vector3.UP * 0.025, b + Vector3.UP * 0.025, 0.2, 0.02, Color(0.7, 0.6, 0.27), false)
+				l._kbeam(k, a + crossfall[i] * 0.98 * sg + Vector3.UP * 0.5, b + crossfall[i + 1] * 0.98 * sg + Vector3.UP * 0.5, 0.35, 1.0, stone)
 		if i % 6 == 0:
 			var g := l.terrain.road_y(a.x, a.z)
 			var field := l.roads.field_at(Vector2(a.x, a.z))
-			if a.y - g > 3.5 and field.w > 2.5:
-				l._kbeam(k, Vector3(a.x, g - 0.4, a.z), a + Vector3.DOWN * 1.8, 1.6, 1.6, stone)
-				l._kbeam(k, a - side * 8 + Vector3.DOWN * 1.7, a + side * 8 + Vector3.DOWN * 1.7, 1.6, 1.0, stone)
-				l._ksolid(k, a.x - 1.5, a.z - 1.5, a.x + 1.5, a.z + 1.5, g - 0.6, g + 0.2, stone)
+			var clear_of_road := not l.roads.on_road(Vector2(a.x, a.z)) and absf(field.x) > absf(field.y) + 2.0
+			if a.y - g > 3.5 and clear_of_road:
+				if not k.has("kit_meshes"):
+					k["kit_meshes"] = {}
+				var pier_dir := Vector3(d.x, 0.0, d.z).normalized()
+				InfraKit.pier(k["kit_meshes"], Vector3(a.x, g - 0.15, a.z), a.y - 1.35, pier_dir, 1.85, 17.4, 1.65, 1.85, [-4.2, 4.2])
+				l._box(a.x - 1.1, a.z - 1.1, a.x + 1.1, a.z + 1.1, g - 0.4, a.y - 1.5)
+		if a.y - l.terrain.road_y(a.x, a.z) > 4.2:
+			if not k.has("kit_meshes"):
+				k["kit_meshes"] = {}
+			InfraKit.girders(k["kit_meshes"], a + Vector3.DOWN * 1.30, b + Vector3.DOWN * 1.30, 17.6, 1.15, i % 2 == 0)
 		# Lamps have their normal short visibility range and shared mesh.
 		if i % 7 == 1:
 			for sg: float in [-1.0, 1.0]:
 				var p := a + side * sg * 8.9
-				l.props.append(["streetlight", Transform3D(Basis(Vector3.UP, atan2(d.x, d.z) + (PI if sg > 0 else 0)), p)])
+				# (bracket towards the deck's centre line, across the bridge)
+				var to_deck := -side * sg
+				l.props.append(["streetlight", Transform3D(Basis(Vector3.UP, atan2(-to_deck.x, -to_deck.z)), p)])
 
 static func bridge_height(l: CityLayout, x: float) -> float:
 	if x <= 56.0 or l.bridge_ramp.is_empty():
@@ -93,6 +201,23 @@ static func public_spaces(l: CityLayout) -> void:
 			furniture(l, "bench", p + Vector3(0, 0, -5.5), PI * 0.5)
 			furniture(l, "bin", p + Vector3(0, 0, 5.5), 0)
 			l.props.append(["streetlight", Transform3D(Basis(Vector3.UP, PI * 0.5), p + Vector3(0, 0, 11))])
+			# Half way to the next bay a lawn bed with two trees and a bench
+			# (2026-11-20: 56 m of bare paving between bays read as empty).
+			var mz := z + 28.0
+			var mp := Vector3(39.6, l.ground_y(39.6, mz), mz)
+			if absf(mz - CityLayout.BRIDGE_Z) < 55 or absf(mz - SetPieces.LIGHTHOUSE_AT.y) < 26 or mz > 520.0:
+				continue
+			if l.is_water(mp + Vector3(2.2, 0, -5.0)) or l.is_water(mp + Vector3(2.2, 0, 5.0)) \
+					or absf(mp.y - p.y) > 0.3:
+				continue
+			var road_near := false
+			for dz: float in [-7.0, 0.0, 7.0]:
+				if l.roads.on_road(Vector2(mp.x, mz + dz)) or l.roads.on_road(Vector2(mp.x - 3.0, mz + dz)):
+					road_near = true
+			if road_near:
+				continue
+			lawn(l, mp, PI * 0.5, Vector2(9.0, 3.4))
+			furniture(l, "bench", Vector3(37.0, mp.y, mz), PI * 0.5)
 	# Turn genuinely empty block interiors into courtyard gardens. Test the
 	# whole envelope against buildings, roads and existing props; no random
 	# filling of streets, station platforms, landmarks or apartment entrances.
@@ -139,12 +264,39 @@ static func garden(l: CityLayout, p: Vector3, size: Vector2, tree: bool) -> void
 	var z := size.y * 0.5
 	l._ksolid(k, p.x - x, p.z - z, p.x + x, p.z + z, p.y - 0.1, p.y + 0.35, Color(0.34, 0.36, 0.32))
 	l._ksolid(k, p.x - x + 0.2, p.z - z + 0.2, p.x + x - 0.2, p.z + z - 0.2, p.y + 0.35, p.y + 0.39, Color(0.23, 0.32, 0.20), false)
-	l.public_gardens.append(p)
 	if tree:
+		l.public_gardens.append(p)
 		l.props.append(["tree", Transform3D(Basis().scaled(Vector3.ONE * 0.85), p + Vector3.UP * 0.39)])
 	else:
 		for dz: float in [-2.0, 2.0]:
-			l.props.append(["tree", Transform3D(Basis().scaled(Vector3.ONE * 0.48), p + Vector3(0, 0.39, dz))])
+			var t := p + Vector3(0, 0.39, dz)
+			l.public_gardens.append(t)
+			l.props.append(["tree", Transform3D(Basis().scaled(Vector3.ONE * 0.48), t)])
+
+## A lawn bed in a big square (2026-11-20 visual pass: squares were acres of
+## bare paving): a low stone kerb round a grass rectangle turned to the
+## square's frame, two young trees along it.
+static func lawn(l: CityLayout, p: Vector3, ang: float, size: Vector2) -> void:
+	var name := "gardens_%d_%d" % [floori(p.x / CityLayout.CHUNK), floori(p.z / CityLayout.CHUNK)]
+	var k: Dictionary = {}
+	for structure in l.structures:
+		if structure.get("name", "") == name:
+			k = structure
+			break
+	if k.is_empty():
+		k = l._kit(name)
+	var ax := Vector2(cos(ang), sin(ang))
+	var az := Vector2(-ax.y, ax.x)
+	var c := Vector2(p.x, p.z)
+	var rect := func(hx: float, hz: float) -> PackedVector2Array:
+		return PackedVector2Array([c - ax * hx - az * hz, c + ax * hx - az * hz, c + ax * hx + az * hz, c - ax * hx + az * hz])
+	l._kprism(k, rect.call(size.x * 0.5, size.y * 0.5), p.y - 0.1, p.y + 0.3, Color(0.42, 0.42, 0.4))
+	k["prisms"].append([rect.call(size.x * 0.5 - 0.22, size.y * 0.5 - 0.22), p.y + 0.3, p.y + 0.34, Color(0.25, 0.36, 0.18)])
+	for e: float in [-0.27, 0.27]:
+		var t := Vector3(p.x + ax.x * size.x * e, p.y + 0.34, p.z + ax.y * size.x * e)
+		l.public_gardens.append(t)
+		l.props.append(["tree", Transform3D(Basis().scaled(Vector3.ONE * 0.62), t)])
+
 
 static func furniture(l: CityLayout, kind: String, p: Vector3, yaw: float) -> void:
 	l.public_furniture.append([kind, Transform3D(Basis(Vector3.UP, yaw), p)])
@@ -183,32 +335,50 @@ static func station_access(l: CityLayout, k: Dictionary, c: Vector3, d: Vector3,
 	var top := c.y + 1.0
 	var flights := maxi(2, ceili((top - at.y) / 1.5))
 	var rise := (top - at.y) / flights
-	var steel := Color(0.24, 0.29, 0.29)
-	var stone := Color(0.47, 0.47, 0.43)
-	# Four full-height columns and a roof make the structure legible from afar.
-	for sx: float in [-2.1, 2.1]:
-		for sz: float in [-4.4, 4.4]:
-			var p := at + side * sx + d * sz
-			l._kbeam(k, p - Vector3.UP * 0.2, Vector3(p.x, top + 2.8, p.z), 0.24, 0.24, steel)
-	for f in flights:
-		var sg := 1.0 if f % 2 == 0 else -1.0
-		var a := at + side * sg * 1.0 - d * sg * 3.2 + Vector3.UP * (rise * f)
-		var b := at + side * sg * 1.0 + d * sg * 3.2 + Vector3.UP * (rise * (f + 1))
-		l._kbeam(k, a + Vector3.DOWN * 0.12, b + Vector3.DOWN * 0.12, 1.7, 0.24, stone)
-		for step in 9:
-			var p := a.lerp(b, float(step + 1) / 9)
-			l._kbeam(k, p - d * 0.36, p + d * 0.36, 1.7, 0.1, stone, false)
-		var landing := b + d * sg * 0.6 - side * sg
-		l._kbeam(k, landing - side * 2, landing + side * 2, 1.2, 0.2, stone)
-		l._kbeam(k, a + side * sg * 0.85 + Vector3.UP, b + side * sg * 0.85 + Vector3.UP, 0.08, 0.08, steel, false)
+	var steel := Color(0.18, 0.21, 0.23)
+	var stone := Color(0.56, 0.55, 0.52)
 	var upper := Vector3(at.x, top, at.z)
 	var sg := signf((at - c).dot(side))
 	var platform := c + side * sg * 6.0 + Vector3.UP
-	l._kbeam(k, upper + Vector3.DOWN * 0.15, platform + Vector3.DOWN * 0.15, 2.2, 0.3, stone)
-	for offset: float in [-1.0, 1.0]:
-		l._kbeam(k, upper + d * offset + Vector3.UP, platform + d * offset + Vector3.UP, 0.08, 0.08, steel, false)
-	l._kbeam(k, upper - d * 4.7 + Vector3.UP * 2.8, upper + d * 4.7 + Vector3.UP * 2.8, 4.6, 0.18, steel)
-	furniture(l, "sign_post", at + d * 5.5, 0)
+	var to_plat := Vector3(platform.x - upper.x, 0.0, platform.z - upper.z)
+	var span := to_plat.length()
+	var walk_dir := to_plat / maxf(span, 0.001)
+	if not k.has("kit_meshes"):
+		k["kit_meshes"] = {}
+	# Architectural glazed-and-clad transit access pavilion wrapping the switchback stairs:
+	# heavy granite plinth + street-level entry canopy, curtain-wall glazing with steel
+	# corner piers & concrete lift core, and cantilevered roof crown with warm soffit lighting.
+	InfraKit.pavilion(k["kit_meshes"], at, top + 3.4, d, 5.2, 9.6, 1.55, 2.8)
+	# Internal walkable stair flights & landings (smooth collision ramps preserved for players).
+	for f in flights:
+		var fs := 1.0 if f % 2 == 0 else -1.0
+		var a := at + side * fs * 1.0 - d * fs * 3.1 + Vector3.UP * (rise * f)
+		var b := at + side * fs * 1.0 + d * fs * 3.1 + Vector3.UP * (rise * (f + 1))
+		l._kbeam(k, a + Vector3.DOWN * 0.14, b + Vector3.DOWN * 0.14, 1.75, 0.26, stone)
+		for step in 9:
+			var p := a.lerp(b, float(step + 1) / 9)
+			l._kbeam(k, p - d * 0.34, p + d * 0.34, 1.75, 0.10, stone, false)
+		var landing := b + d * fs * 0.55 - side * fs
+		l._kbeam(k, landing - side * 2.0, landing + side * 2.0, 1.25, 0.22, stone)
+		l._kbeam(k, a + side * fs * 0.88 + Vector3.UP * 0.95, b + side * fs * 0.88 + Vector3.UP * 0.95, 0.08, 0.08, steel, false)
+	# Walkable skywalk floor slab (collision) + enclosed glazed architectural pedestrian bridge.
+	l._kbeam(k, upper + Vector3.DOWN * 0.16, platform + Vector3.DOWN * 0.16, 2.8, 0.32, stone)
+	var bridge_a := upper + walk_dir * 2.2
+	var bridge_b := platform - walk_dir * 0.4
+	if bridge_a.distance_to(bridge_b) > 1.2:
+		InfraKit.skywalk(k["kit_meshes"], bridge_a, bridge_b, 3.2, 3.3, 5.5)
+	# Intermediate engineered pier(s) under long skywalk spans so walkways never look unsupported.
+	if span > 14.0:
+		var mid_n := maxi(1, int(floor(span / 14.0)))
+		for mi in range(1, mid_n + 1):
+			var mp := upper.lerp(platform, float(mi) / float(mid_n + 1))
+			var mp2 := Vector2(mp.x, mp.z)
+			if l.support_clear(mp2, 1.0) and not l.is_water(mp):
+				var gy := l.ground_y(mp.x, mp.z)
+				if mp.y - gy > 4.0:
+					InfraKit.pier(k["kit_meshes"], Vector3(mp.x, gy - 0.1, mp.z), mp.y - 0.95, walk_dir, 1.15, 3.4, 1.05, 1.15)
+					l._box(mp.x - 0.6, mp.z - 0.6, mp.x + 0.6, mp.z + 0.6, gy - 0.3, mp.y - 1.0)
+	furniture(l, "sign_post", at + d * 6.2, 0)
 
 
 ## Finishing the open ground: every plaza gets a planted square (a grid of
@@ -289,6 +459,7 @@ static func open_ground(l: CityLayout, rail_lines: Array) -> void:
 			l.reserved.erase(r)
 		var b0 := l.buildings.size()
 		var p0 := l.props.size()
+		var snap := l._snap()
 		for pc: PackedVector2Array in pieces:
 			if CityRoads._area(pc) < 1500.0:
 				continue
@@ -333,6 +504,12 @@ static func open_ground(l: CityLayout, rail_lines: Array) -> void:
 				keep_p.append(l.props[pi])
 		l.props.resize(p0)
 		l.props.append_array(keep_p)
+		# Stand them on the ground like any block's buildings. (They were laid
+		# out at street level 0: on Westbank's hillside squares that sank
+		# them up to 13 m – their painted shopfronts showed just above the
+		# pavement, the rest underground.) Placed after the shop units, so
+		# no unit id moves.
+		l._lift_on_slope(snap)
 		built_on += keep_b.size()
 	var piece_rects: Array = []
 	if l.pieces and not l.is_mainland:
@@ -449,6 +626,17 @@ static func open_ground(l: CityLayout, rail_lines: Array) -> void:
 				for j in range(-n, n + 1):
 					var q := c + ax * (i * step + step * 0.5) + az * (j * step + step * 0.5)
 					if (i + j) % 2 == 0:
+						# Big squares: every other planter along a row is a lawn
+						# bed (8 x 4.4 m) instead, when there's room for it.
+						if big and posmod(i, 2) == 0 and posmod(j, 4) == 0 and free.call(q, 4.8, inner):
+							lawn(l, at.call(q), ang, Vector2(8.0, 4.4))
+							mark.call(q, 5.0)
+							for sd: float in [-1.0, 1.0]:
+								var lq := q + az * 3.2 * sd
+								if free.call(lq, 1.0, inner):
+									furniture(l, "bench", at.call(lq), ang + (PI if sd > 0.0 else 0.0))
+									mark.call(lq, 1.0)
+							continue
 						if not free.call(q, 2.2, inner):
 							continue
 						garden(l, at.call(q), Vector2(2.8, 2.8), true)
@@ -571,6 +759,7 @@ static func _fill_piece_blocks(l: CityLayout, piece_rects: Array, kit_rects: Arr
 		brng.seed = hash(Vector2i(int(c0.x), int(c0.y))) ^ 0x9a5e
 		var b0 := l.buildings.size()
 		var p0 := l.props.size()
+		var snap := l._snap()
 		# A planned grid of lots (34 m cells: ~26 m lots, 8 m lanes between,
 		# so the new blocks read as streets of their own), each lot built by
 		# the city's normal builder (_make_building: heights, forms, shapes,
@@ -649,6 +838,13 @@ static func _fill_piece_blocks(l: CityLayout, piece_rects: Array, kit_rects: Arr
 				keep_p.append(l.props[pi])
 		l.props.resize(p0)
 		l.props.append_array(keep_p)
+		# On the block's ground (the set-piece terraces sit well above street
+		# level 0 – these were buried whole), like every other block.
+		var lv: float = float(blk.get("level", NAN))
+		if is_nan(lv):
+			l._lift_on_slope(snap)
+		else:
+			l._lift(snap, lv - CityTerrain.KERB)
 		added += kept.size()
 	if added > 0:
 		print("PieceBlocks: %d buildings round the set pieces" % added)
@@ -669,8 +865,8 @@ static func fountain(l: CityLayout, p: Vector3) -> void:
 			var a := i * TAU / 12.0
 			out.append(Vector2(p.x + cos(a) * r, p.z + sin(a) * r))
 		return out
-	l._kprism(k, ring.call(5.2), p.y - 0.2, p.y + 0.55, stone)
-	l._kprism(k, ring.call(4.7), p.y + 0.55, p.y + 0.6, Color(0.2, 0.36, 0.42))   # the water
+	l._kprism(k, ring.call(5.2), p.y - 0.2, p.y + 0.64, stone)
+	l._kprism(k, ring.call(4.7), p.y + 0.56, p.y + 0.62, Color(0.2, 0.36, 0.42))   # the water recessed inside rim
 	l._kprism(k, ring.call(0.7), p.y + 0.6, p.y + 2.2, stone)
 	l._kprism(k, ring.call(1.8), p.y + 2.2, p.y + 2.5, stone)
 	l._kprism(k, ring.call(0.35), p.y + 2.5, p.y + 3.4, stone)
@@ -686,7 +882,7 @@ static func kiosk(l: CityLayout, p: Vector3, ang: float, rng: RandomNumberGenera
 	var box := func(cx: float, cz: float, hx: float, hz: float) -> PackedVector2Array:
 		var c := Vector2(p.x, p.z) + ax * cx + az * cz
 		return PackedVector2Array([c - ax * hx - az * hz, c + ax * hx - az * hz, c + ax * hx + az * hz, c - ax * hx + az * hz])
-	l._kprism(k, box.call(0, 0, 1.6, 1.3), p.y, p.y + 2.5, Color(0.86, 0.84, 0.78))
+	l._kprism(k, box.call(0, 0, 1.6, 1.3), p.y - 0.35, p.y + 2.5, Color(0.86, 0.84, 0.78))
 	l._kprism(k, box.call(0, 1.32, 1.1, 0.04), p.y + 1.0, p.y + 1.9, Color(0.12, 0.13, 0.15))
 	l._kprism(k, box.call(0, 0.3, 1.85, 1.9), p.y + 2.5, p.y + 2.68, awn)
 

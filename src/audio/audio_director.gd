@@ -312,7 +312,7 @@ func _process(dt: float) -> void:
 	_set_loop("city_ambience", -14.0 if not paused else -30.0, k)
 	_police_audio()
 	# Music: heat drives the intensity stem.
-	var heat: int = director.heat if director and director.active else 1
+	var heat: int = director.level() if director and director.active else 1
 	var want := 0.0 if menu_mode else clampf((heat - 1) / 3.0, 0.0, 1.0)
 	if director and director.busted_flag:
 		want = 0.0

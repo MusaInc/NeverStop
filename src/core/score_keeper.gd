@@ -84,7 +84,8 @@ func _physics_process(dt: float) -> void:
 	time += dt
 	var heat := director.heat if director else 1
 	max_heat = maxi(max_heat, heat)
-	score += dt * 10.0 * heat
+	# (Points flow at the police intensity: heat 1 is level 10.)
+	score += dt * 10.0 * (director.level() if director else 1)
 	var p := player.global_position
 	if _last_pos != Vector3.INF:
 		var step := Vector2(p.x - _last_pos.x, p.z - _last_pos.z).length()
@@ -142,7 +143,7 @@ func on_player_impact(strength: float, other: Object, rammed := false) -> void:
 
 func on_police_wrecked(_u: PoliceUnit) -> void:
 	police_wrecked += 1
-	award("COP TAKEN OUT", 600.0 + 100.0 * (director.heat if director else 1))
+	award("COP TAKEN OUT", 600.0 + 100.0 * (director.level() if director else 1))
 
 
 func on_roadblock_escaped() -> void:

@@ -1,0 +1,221 @@
+{
+ "_doc": "Milestones. stat >= value completes one. Chapters group them; rewards are cash bonuses or reputation.",
+ "chapters": [
+  {
+   "id": "early",
+   "name": "Early Career",
+   "goals": [
+    {
+     "id": "rent_shop",
+     "text": "Rent your first shop",
+     "stat": "businesses",
+     "value": 1
+    },
+    {
+     "id": "first_stock",
+     "text": "Buy stock at a wholesaler",
+     "stat": "cases_bought",
+     "value": 1
+    },
+    {
+     "id": "first_shelf",
+     "text": "Stock a shelf",
+     "stat": "units_shelved",
+     "value": 1
+    },
+    {
+     "id": "first_sale",
+     "text": "Make your first sale",
+     "stat": "sales",
+     "value": 1
+    },
+    {
+     "id": "first_day",
+     "text": "Finish a day in profit",
+     "stat": "profitable_days",
+     "value": 1
+    },
+    {
+     "id": "first_upgr",
+     "text": "Buy a shop upgrade",
+     "stat": "upgrades",
+     "value": 1
+    },
+    {
+     "id": "first_hire",
+     "text": "Hire your first employee",
+     "stat": "staff",
+     "value": 1
+    }
+   ]
+  },
+  {
+   "id": "growing",
+   "name": "Growing Business",
+   "goals": [
+    {
+     "id": "rev_2k",
+     "text": "Take \u00a32,000 in sales",
+     "stat": "revenue",
+     "value": 2000
+    },
+    {
+     "id": "streak3",
+     "text": "Three profitable days",
+     "stat": "profitable_days",
+     "value": 3
+    },
+    {
+     "id": "manager",
+     "text": "Hire a store manager",
+     "stat": "managers",
+     "value": 1
+    },
+    {
+     "id": "van",
+     "text": "Buy a delivery van",
+     "stat": "vans",
+     "value": 1
+    },
+    {
+     "id": "second_shop",
+     "text": "Open a second shop",
+     "stat": "businesses",
+     "value": 2
+    }
+   ]
+  },
+  {
+   "id": "expansion",
+   "name": "Expansion",
+   "goals": [
+    {
+     "id": "brand",
+     "text": "Create your brand (phone \u2192 Brand)",
+     "stat": "branded",
+     "value": 1
+    },
+    {
+     "id": "three_shops",
+     "text": "Run three shops",
+     "stat": "businesses",
+     "value": 3
+    },
+    {
+     "id": "firm1",
+     "text": "Buy an established business",
+     "stat": "firms_bought",
+     "value": 1
+    },
+    {
+     "id": "east_shop",
+     "text": "Open on the Commercial Island",
+     "stat": "east_businesses",
+     "value": 1
+    },
+    {
+     "id": "property",
+     "text": "Buy a property",
+     "stat": "properties",
+     "value": 1
+    },
+    {
+     "id": "rev_25k",
+     "text": "Take \u00a325,000 in sales",
+     "stat": "revenue",
+     "value": 25000
+    },
+    {
+     "id": "big_day",
+     "text": "Make \u00a3400 profit in one day",
+     "stat": "best_day",
+     "value": 400
+    }
+   ]
+  },
+  {
+   "id": "empire",
+   "name": "Business Empire",
+   "goals": [
+    {
+     "id": "net_100k",
+     "text": "Net worth \u00a3100,000",
+     "stat": "net_worth",
+     "value": 100000
+    },
+    {
+     "id": "five_shops",
+     "text": "Run five businesses",
+     "stat": "businesses",
+     "value": 5
+    },
+    {
+     "id": "both_isles",
+     "text": "Own premises on both islands",
+     "stat": "owned_both",
+     "value": 1
+    },
+    {
+     "id": "staff_15",
+     "text": "Employ 15 people",
+     "stat": "staff",
+     "value": 15
+    },
+    {
+     "id": "hq1",
+     "text": "Open a head office in Meridian Tower",
+     "stat": "hq_tier",
+     "value": 1
+    },
+    {
+     "id": "campaign1",
+     "text": "Run a marketing campaign",
+     "stat": "campaigns",
+     "value": 1
+    }
+   ]
+  },
+  {
+   "id": "tycoon",
+   "name": "City Tycoon",
+   "goals": [
+    {
+     "id": "buyout1",
+     "text": "Buy out a QuikSave store",
+     "stat": "rivals_bought",
+     "value": 1
+    },
+    {
+     "id": "clean3",
+     "text": "Pass three hygiene inspections",
+     "stat": "inspections_passed",
+     "value": 3
+    },
+    {
+     "id": "eight",
+     "text": "Run eight businesses",
+     "stat": "businesses",
+     "value": 8
+    },
+    {
+     "id": "net_250k",
+     "text": "Net worth \u00a3250,000",
+     "stat": "net_worth",
+     "value": 250000
+    },
+    {
+     "id": "rival_gone",
+     "text": "Drive QuikSave out of the city",
+     "stat": "rival_gone",
+     "value": 1
+    },
+    {
+     "id": "tower",
+     "text": "Take the whole tower: your name on the skyline",
+     "stat": "hq_tier",
+     "value": 3
+    }
+   ]
+  }
+ ]
+}

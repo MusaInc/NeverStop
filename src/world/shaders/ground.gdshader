@@ -344,9 +344,6 @@ void fragment() {
 				vec3 white = vec3(0.69, 0.67, 0.61);
 				vec3 yellow = vec3(0.72, 0.52, 0.14);
 				float wear = 0.81 + 0.19 * vnoise(p * 1.7);
-				// NEVER STOP: the coastal ring (22 m, hw 11) is an expressway.
-				float ring_road = avenue * step(10.5, hw) * step(hw, 11.5) * (1.0 - ring);
-				float past = step(5.0, from_j);
 				// Faded paint on older streets: it greys and breaks up.
 				wear *= mix(1.0, 0.55 + 0.45 * vnoise(p * 0.9 + 3.0), sa);
 				// One standard everywhere (traffic keeps right): boulevards a
@@ -361,13 +358,13 @@ void fragment() {
 				// dashed on streets; white runs with it: a ring's lane divider,
 				// lane dividers, edge lines, stop lines. Dashes 3 m in every 9 m,
 				// as on Skyport.)
-				float centre = (1.0 - ring_road) * (avenue > 0.5 && ring < 0.5
+				float centre = avenue > 0.5 && ring < 0.5
 					? band(a - 0.22, 0.07, aa) * step(lines_from, from_j)
-					: band(across, 0.07, aa) * step(lines_from, from_j) * step(fract(along / 9.0), 0.333));
+					: band(across, 0.07, aa) * step(lines_from, from_j) * step(fract(along / 9.0), 0.333);
 				albedo = mix(albedo, (ring < 0.5 ? yellow : white) * wear, centre);
-				float divider = avenue * (1.0 - ring) * (1.0 - ring_road) * step(10.0, hw) * band(a - 5.1, 0.07, aa) * step(lines_from, from_j)
+				float divider = avenue * (1.0 - ring) * step(10.0, hw) * band(a - 5.1, 0.07, aa) * step(lines_from, from_j)
 					* step(fract(along / 9.0), 0.333);
-				float edge = avenue * (1.0 - ring) * (1.0 - ring_road) * band(a - (hw - 2.5), 0.07, aa) * step(lines_from, from_j);
+				float edge = avenue * (1.0 - ring) * band(a - (hw - 2.5), 0.07, aa) * step(lines_from, from_j);
 				albedo = mix(albedo, white * wear, max(divider, edge));
 				// Lane arrows on the boulevards' approaches, pointing at the
 				// junction, in the lanes heading for it (keep right: the + side
@@ -381,20 +378,8 @@ void fragment() {
 				float arr_v = abs(a - lane_c);
 				float shaft = step(0.0, arr_u) * step(arr_u, 3.2) * step(arr_v, 0.15);
 				float head = step(3.2, arr_u) * step(arr_u, 5.0) * step(arr_v, 0.62 * (5.0 - arr_u) / 1.8);
-				float arrow = avenue * (1.0 - ring) * (1.0 - ring_road) * max(shaft, head) * step(0.5, j_ahead * sign(across)) * near;
+				float arrow = avenue * (1.0 - ring) * max(shaft, head) * step(0.5, j_ahead * sign(across)) * near;
 				albedo = mix(albedo, white * wear, arrow);
-				// Expressway: darker fresh surface, a hatched central reservation
-				// between solid lines, solid edge lines with a hard shoulder, long
-				// lane dashes.
-				albedo *= 1.0 - 0.12 * ring_road;
-				float res_edge = band(a - 1.15, 0.08, aa);
-				float chevron = band(fract((along + a * 1.6) / 3.2) - 0.5, 0.11, aa / 3.2) * step(a, 1.05);
-				float ring_paint = ring_road * past * max(res_edge, chevron);
-				float edge_line = ring_road * past * band(a - (hw - 1.4), 0.1, aa);
-				float ring_dash = ring_road * past * band(a - 5.6, 0.08, aa) * step(fract(along / 12.0), 0.5);
-				float xway = max(ring_paint, max(edge_line, ring_dash));
-				albedo = mix(albedo, white * wear, xway);
-				rough = mix(rough, 0.7, xway);
 				// Crossings: at the mouth (1–4 m), or set back one car length on
 				// a roundabout's arms (5.5–8.5 m) behind its give-way line.
 				float z_lo = arm > 0.5 ? 5.5 : 1.0;

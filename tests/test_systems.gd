@@ -132,6 +132,16 @@ func test_heat_schedule(t) -> void:
 	d.max_cars = 12
 	t.check(d.plan()["units"] <= 12, "physical units capped by the quality budget")
 	t.check(d.plan()["total"] > 40, "but the pursuit keeps growing")
+	# ×10 scale: heat 1 is the old heat 10 (120 units, every kind), heat 2+
+	# brings heavier mixes within the unit cap.
+	d.heat = 1
+	d.max_cars = 16
+	t.check(d.level() == 10 and d.plan()["total"] == 120, "heat 1 = the old heat 10 (%d units)" % d.plan()["total"])
+	d.heat = 2
+	t.check(d.level() == 20 and d.plan()["total"] == PursuitDirector.TOTAL_CAP, "heat 2: level 20, units capped")
+	t.check("heavy" in d.plan()["kinds"] and not ("patrol" in d.plan()["kinds"] and d.plan()["kinds"].count("patrol") > 1), "heat 2: interceptors and heavies")
+	d.heat = 3
+	t.check(not ("patrol" in d.plan()["kinds"]), "heat 3: no patrol cars")
 	d.free()
 
 
@@ -201,3 +211,17 @@ func test_camera_fits_the_vehicle(t) -> void:
 	t.check(truck.x > 2.5, "truck: lens %.1f m further back" % truck.x)
 	t.check(truck.y > roof + 1.5, "truck: lens %.1f m, roof %.1f m" % [truck.y, roof])
 	t.check(truck.z > small.z + 2.0, "truck: looks further ahead")
+
+
+func test_old_saves_move_to_the_new_heat_scale(t) -> void:
+	var path := "user://test_heat_scale.json"
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string(JSON.stringify({"version": 1, "best_heat": 9, "history": [{"score": 10, "time": 5.0, "heat": 12, "car": "kestrel"}]}))
+	f.close()
+	var sd = load("res://src/core/save_data.gd").new()
+	sd.path = path
+	sd.load_data()
+	t.check(int(sd.data["best_heat"]) == 1 and int(sd.data["history"][0]["heat"]) == 2 and int(sd.data["version"]) == 2,
+		"best heat 9 -> 1, a heat-12 run -> 2 (%s)" % [sd.data["best_heat"]])
+	sd.free()
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))

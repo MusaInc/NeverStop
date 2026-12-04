@@ -8,10 +8,11 @@ extends Node3D
 ## so it never drifts. The City Loop runs one way round with trains spaced
 ## evenly through the timetable.
 ##
-## Collision is on TRAIN_LAYER, which only human players collide with (bots
-## and recorded courses are unaffected by where the trains happen to be).
+## Collision is on TRAIN_LAYER (CityWorld.HUMAN_LAYER for human riders on roofs
+## plus 1 << 6 for vehicles matching Car.BODY_MASK; bots ignore both).
 
-const TRAIN_LAYER := CityWorld.HUMAN_LAYER
+const TRAIN_LAYER := CityWorld.HUMAN_LAYER | (1 << 6)
+const AUDIO_RANGE := 340.0       # m from camera to stream train audio voices
 const CAR_LEN := 17.6
 const CAR_PITCH := 18.0          # car + gap
 const BOGIE := 6.2               # bogie centres from the car's centre
@@ -30,8 +31,9 @@ var _clock := 0.0
 func setup(lines: Array, car_mesh: Mesh, cab_mesh: Mesh) -> void:
 	if car_mesh == null or cab_mesh == null:
 		return
-	_car_mesh = car_mesh.duplicate()
-	_cab_mesh = cab_mesh.duplicate()
+	# (Their Blender bakes too: VehicleTex; windows and lamps stay below.)
+	_car_mesh = VehicleTex.dress_mesh(car_mesh.duplicate(), "train_car", ["train_window", "lamp"])
+	_cab_mesh = VehicleTex.dress_mesh(cab_mesh.duplicate(), "train_cab", ["train_window", "lamp"])
 	# Shared window/lamp materials across both meshes (lit at night).
 	for m: Mesh in [_car_mesh, _cab_mesh]:
 		for i in m.get_surface_count():
@@ -140,7 +142,6 @@ func _add_train(line: Dictionary, dir: int, offset: float, phase: float, stream:
 		au.max_distance = 320.0
 		au.volume_db = -80.0
 		tr["cars"][n_cars / 2].add_child(au)
-		au.play()
 		tr["audio"] = au
 	_trains.append(tr)
 
@@ -199,7 +200,7 @@ func hit_test(p: Vector3) -> Vector3:
 			# to the shoulder of the roof: above that you're riding it.)
 			if absf(lp.x) < 1.46 + 0.4 and absf(lp.z) < CAR_LEN * 0.5 + 0.4 and lp.y > 0.2 \
 					and lp.y < 3.4:
-				return -xf.basis.z.normalized() * v
+				return -xf.basis.z.normalized() * v * float(tr.get("travel_dir", 1.0))
 	return Vector3.ZERO
 
 
@@ -229,10 +230,15 @@ func _physics_process(dt: float) -> void:
 
 
 func _place_all() -> void:
+	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+	var hear_pos := cam.global_position if cam else Vector3.INF
+	var on_r2 := AUDIO_RANGE * AUDIO_RANGE
+	var off_r2 := (AUDIO_RANGE + 30.0) * (AUDIO_RANGE + 30.0)
 	for tr in _trains:
 		var t := fposmod(_clock + float(tr["phase"]), float(tr["cycle"]))
 		var s := 0.0
 		var v := 0.0
+		var travel_dir := 1.0
 		for leg in tr["legs"]:
 			var T: float = leg[2]
 			if t < DWELL:
@@ -241,18 +247,29 @@ func _place_all() -> void:
 			t -= DWELL
 			if t < T:
 				var sv := _leg_pos(absf(leg[1]), T, t)
-				s = float(leg[0]) + sv.x * signf(leg[1])
+				travel_dir = signf(leg[1])
+				s = float(leg[0]) + sv.x * travel_dir
 				v = sv.y
 				break
 			t -= T
 		tr["s"] = s
 		tr["v"] = v
+		tr["travel_dir"] = travel_dir
 		_place(tr, s)
 		var au: AudioStreamPlayer3D = tr.get("audio")
 		if au:
-			var k := clampf(v / V_MAX, 0.0, 1.0)
-			au.volume_db = linear_to_db(maxf(0.12 + 0.88 * k, 0.001)) - 2.0
-			au.pitch_scale = 0.7 + 0.4 * k
+			if hear_pos.x < INF:
+				var d2 := au.global_position.distance_squared_to(hear_pos)
+				if not au.playing and d2 < on_r2:
+					au.play()
+				elif au.playing and d2 > off_r2:
+					au.stop()
+			elif au.playing:
+				au.stop()
+			if au.playing:
+				var k := clampf(v / V_MAX, 0.0, 1.0)
+				au.volume_db = linear_to_db(maxf(0.12 + 0.88 * k, 0.001)) - 2.0
+				au.pitch_scale = 0.7 + 0.4 * k
 
 
 ## Cars laid out round the train's middle at s (cabs at both ends, so a

@@ -24,6 +24,7 @@ var state := State.MENU
 var args := {}
 var rng := RandomNumberGenerator.new()
 var world: CityWorld
+var skyport: SkyportIsland
 var layout: CityLayout
 var net: RoadNet
 var atmosphere: Atmosphere
@@ -109,10 +110,10 @@ func _ready() -> void:
 		_quit_after = float(args["quit-after"])
 	Prof.enabled = args.has("bench")
 	if args.has("selftest"):
-		# Packaged-build smoke test: a short autopilot chase at heat 3.
+		# Packaged-build smoke test: a short autopilot chase at heat 1 (level 10).
 		args["play"] = "1"
 		args["bot"] = "1"
-		args["heat"] = "3"
+		args["heat"] = "1"
 		args["save"] = "user://selftest_save.json"
 		SaveData.use_file(args["save"])
 
@@ -130,14 +131,30 @@ func _ready() -> void:
 	atmosphere.name = "Atmosphere"
 	add_child(atmosphere)
 	var t0 := Time.get_ticks_msec()
-	layout = CityLayout.new().generate()
-	if loader:
-		await loader.step(0.22, "Raising the city")
-	Car.water_check = layout.is_water
+	# WorldState's map, whole: the island city, Westbank, the Skyport island
+	# (airport, marina, high-rise) and the strait's landforms. CityWorld lays
+	# out the city itself (the same seed and generator as WorldState).
+	SkyportIsland.enabled = true
+	Landforms.enabled = true
 	world = CityWorld.new()
 	world.name = "World"
-	world.layout = layout
 	add_child(world)
+	if not world.is_built:
+		await world.built
+	layout = world.layout
+	if loader:
+		await loader.step(0.22, "Raising the city")
+	skyport = SkyportIsland.new()
+	skyport.name = "Skyport"
+	add_child(skyport)
+	await skyport.build(layout, world)
+	var forms := Landforms.new()
+	forms.name = "Landforms"
+	add_child(forms)
+	await forms.build(layout)
+	skyport.viewer = func() -> Vector3:
+		return player.global_position if is_instance_valid(player) else layout.spawn
+	Car.water_check = layout.is_water
 	atmosphere.configure(args, world)
 	if loader:
 		await loader.step(0.62, "Mapping every lane")
@@ -675,7 +692,7 @@ func ui_click() -> void:
 
 ## Test / capture set-ups (--scenario=...):
 ##   ramp   at speed, 70 m before a kicker ramp, lined up with it
-##   swarm  heat 8: the extreme pursuit (benchmarks)
+##   swarm  heat 3 (level 30): the extreme pursuit (benchmarks)
 func _scenario(name: String) -> void:
 	match name:
 		"ramp":
@@ -698,7 +715,7 @@ func _scenario(name: String) -> void:
 			world.build_all_near(at, 300.0)
 			civilians.reset_around(at)
 		"swarm":
-			director.start(8)
+			director.start(3)
 		"carbench":
 			# N plain cars on lanes round the player, full throttle, no AI.
 			var n := int(args.get("n", "10"))

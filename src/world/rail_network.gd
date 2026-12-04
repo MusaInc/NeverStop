@@ -52,11 +52,15 @@ const STATION_LEN := 78.0            # four cars (72 m) and a little
 const PLATFORM_GAP := 1.6
 
 var lines: Array = []
-var L: CityLayout
+# CityLayout owns this helper. A strong reference back would keep both alive.
+var _layout_ref: WeakRef
+var L: CityLayout:
+	get:
+		return _layout_ref.get_ref() as CityLayout
 
 
 func _init(layout: CityLayout) -> void:
-	L = layout
+	_layout_ref = weakref(layout)
 
 
 # ------------------------------------------------------------ the City Loop
@@ -233,6 +237,14 @@ func _clear_corridor(pts: PackedVector3Array) -> void:
 	if gone.is_empty():
 		return
 	L.buildings = L.buildings.filter(func(b): return not gone.has(b))
+	# Shops / offices already placed in those buildings go with them (their
+	# interiors were built standing on their own: a bare grey room in the
+	# plaza at the Harbour Bridge's city end).
+	if L.premises != null:
+		var before: int = L.premises.units.size()
+		L.premises.units = L.premises.units.filter(func(u): return not gone.has(u["b"]))
+		if L.premises.units.size() != before:
+			print("City Loop: %d premises went with their buildings" % (before - L.premises.units.size()))
 	L.props = L.props.filter(func(pr):
 		var o: Vector3 = (pr[1] as Transform3D).origin
 		for b in gone:
@@ -274,6 +286,9 @@ func _viaduct(pts: PackedVector3Array) -> void:
 			L._kbeam(k, deck_a - ext + o + Vector3.UP * 0.5, deck_b + ext + o + Vector3.UP * 0.5, 0.4, 1.0, CONCRETE)
 			var ro := side * sgn * 0.72 + Vector3.DOWN * 0.08
 			L._kbeam(k, a + ro - ext, b + ro + ext, 0.1, 0.16, RAIL_STEEL, false)
+		if not k.has("kit_meshes"):
+			k["kit_meshes"] = {}
+		InfraKit.girders(k["kit_meshes"], deck_a + Vector3.DOWN * 1.4, deck_b + Vector3.DOWN * 1.4, HALF * 2.0 - 0.6, 0.92, not water and (i % 20 == 0))
 		var so := Vector3.DOWN * (RAIL_H - 0.04)
 		L._kbeam(k, a + so - ext, b + so + ext, 2.6, 0.12, Color(0.36, 0.33, 0.3), false)  # ballast bed
 		if not water:
@@ -281,37 +296,100 @@ func _viaduct(pts: PackedVector3Array) -> void:
 			var s1 := j * STEP
 			var sp := ceilf(s0 / 30.0) * 30.0
 			while sp < s1:
-				var p := _at(pts, sp)
-				# (No pier over the strait, nor in a junction's mouth: the span
-				# carries across it.)
-				var junction := p.x > CityLayout.RIVER_EDGE and L.roads.field_at(Vector2(p.x, p.z)).w < 2.0
-				# Nor in a roundabout or its mouths: the road field stops boulevards
-				# at the ring (shared roads, 2026-11-20), so those texels no longer
-				# read as junction – piers landed in the carriageway there (SH-04;
-				# CitySwing's Uptown/Riverside trials hit them).
-				# (Measured: all 8 stood 6-30 m inside a ring's outer kerb; every
-				# pier from before stands 2.5 m or more outside one.)
-				for rb in L.roads.roundabouts:
-					if Vector2(p.x, p.z).distance_to(rb["c"]) < float(rb["r"]) + float(rb["w"]) * 0.5 + 1.0:
-						junction = true
-				# (Nor where the expressway passes under: the span carries over it.)
-				var under := L.expressway != null and L.expressway.covers(p.x, p.z, 2.5)
-				if not _over_water(Vector2(p.x, p.z)) and not junction and not under:
-					var dir := _at(pts, sp + 2.0) - _at(pts, sp - 2.0)
-					dir.y = 0.0
-					dir = dir.normalized()
-					var ps := Vector3(-dir.z, 0.0, dir.x)
-					var gy := ground(p.x, p.z)
-					var top := p.y - RAIL_H - 2.1
-					L._kbeam(k, Vector3(p.x, gy - 0.3, p.z), Vector3(p.x, top, p.z), 1.5, 1.5, CONCRETE_DK)
-					L._kbeam(k, Vector3(p.x, top + 0.4, p.z) - ps * 2.6, Vector3(p.x, top + 0.4, p.z) + ps * 2.6, 1.6,
-						1.0, CONCRETE)
+				_support(k, pts, sp)
 				sp += 30.0
 		run += d.length()
 		if run > 300.0:
 			run = 0.0
 			k = L._kit("city_%d" % L.structures.size())
 		i = j
+
+
+## One viaduct support at s along the line (infrastructure clearance pass,
+## 2026-11-25: the Spine's median piers stood in the boulevard's lanes – the
+## audit found 28 columns in live carriageways). In order of preference:
+##  1. a single median-style pier, slid up to ±12 m along the deck to where
+##     its footing is clear of every carriageway and junction mouth
+##     (CityLayout.support_clear);
+##  2. a portal frame: a column on each side of the road below, on the
+##     pavements a metre past the kerbs, under a steel box crossbeam that
+##     carries the deck – up to 34 m between columns;
+##  3. nothing (the deck girders carry a longer span) over water, junctions,
+##     roundabouts and roads too wide to portal.
+func _support(k: Dictionary, pts: PackedVector3Array, sp: float) -> void:
+	for ds: float in [0.0, -4.0, 4.0, -8.0, 8.0, -12.0, 12.0]:
+		var q := _at(pts, sp + ds)
+		var q2 := Vector2(q.x, q.z)
+		if _over_water(q2) or _in_ring(q2):
+			continue
+		if L.support_clear(q2, 1.4):
+			_pier_at(k, pts, sp + ds)
+			return
+	var p := _at(pts, sp)
+	var p2 := Vector2(p.x, p.z)
+	if _over_water(p2) or _in_ring(p2):
+		return
+	var dir := _at(pts, sp + 2.0) - _at(pts, sp - 2.0)
+	dir.y = 0.0
+	dir = dir.normalized()
+	var side := Vector3(-dir.z, 0.0, dir.x)
+	# March out both ways across the deck's line to the first clear ground.
+	var ends: Array[float] = []
+	for sgn: float in [-1.0, 1.0]:
+		var found := NAN
+		var off := 2.0
+		while off <= 19.0:
+			var w := p + side * sgn * off
+			if L.support_clear(Vector2(w.x, w.z), 1.1):
+				found = off * sgn
+				break
+			off += 0.5
+		if is_nan(found):
+			return
+		ends.append(found)
+	var top := p.y - RAIL_H - 2.1
+	var cols: Array[Vector3] = []
+	for e: float in ends:
+		var c := p + side * e
+		cols.append(Vector3(c.x, ground(c.x, c.z), c.z))
+	if top - maxf(cols[0].y, cols[1].y) < 6.0:
+		return   # (no headroom for a portal: leave the span to the girders)
+	if not k.has("kit_meshes"):
+		k["kit_meshes"] = {}
+	InfraKit.portal(k["kit_meshes"], cols[0], cols[1], top, 1.25, 1.7)
+	for c: Vector3 in cols:
+		L._box(c.x - 0.62, c.z - 0.62, c.x + 0.62, c.z + 0.62, c.y - 0.3, top - 1.7)
+		var dp := c + dir * 0.7
+		L._kbeam(k, Vector3(dp.x, c.y + 0.45, dp.z), Vector3(dp.x, top - 1.2, dp.z), 0.14, 0.14, Color(0.25, 0.27, 0.29), false)
+
+
+func _in_ring(q: Vector2) -> bool:
+	var R: CityLayout = L.mainland if q.x < CityLayout.FAR_SHORE and L.mainland else L
+	for rb in R.roads.roundabouts:
+		if q.distance_to(rb["c"]) < float(rb["r"]) + float(rb["w"]) * 0.5 + 1.0:
+			return true
+	return false
+
+
+func _pier_at(k: Dictionary, pts: PackedVector3Array, sp: float) -> void:
+	var p := _at(pts, sp)
+	var dir := _at(pts, sp + 2.0) - _at(pts, sp - 2.0)
+	dir.y = 0.0
+	dir = dir.normalized()
+	var ps := Vector3(-dir.z, 0.0, dir.x)
+	var gy := ground(p.x, p.z)
+	var top := p.y - RAIL_H - 2.1
+	if top - gy < 1.0:
+		return
+	if not k.has("kit_meshes"):
+		k["kit_meshes"] = {}
+	# (Collision only: the Blender pier – InfraKit – is drawn.)
+	L._box(p.x - 0.75, p.z - 0.75, p.x + 0.75, p.z + 0.75, gy - 0.3, top)
+	InfraKit.pier(k["kit_meshes"], Vector3(p.x, gy, p.z), top, dir, 1.6, 6.2, 1.5, 1.6)
+	# Underside detail where people walk and drive beneath it (merged into
+	# the same kit: no extra draws): a drainage downpipe down the column.
+	var dp := Vector3(p.x, 0.0, p.z) + ps * 0.82 + dir * 0.55
+	L._kbeam(k, Vector3(dp.x, gy + 0.45, dp.z), Vector3(dp.x, top + 0.9, dp.z), 0.14, 0.14, Color(0.25, 0.27, 0.29), false)
 
 
 ## A station: a platform each side of the track, canopies on columns, a
@@ -327,6 +405,8 @@ func _station(line: Dictionary, s0: float) -> void:
 	d = d.normalized()
 	var side := Vector3(-d.z, 0.0, d.x)
 	var c := _at(pts, s0)
+	if not k.has("kit_meshes"):
+		k["kit_meshes"] = {}
 	for sgn: float in [-1.0, 1.0]:
 		var off := side * sgn * (PLATFORM_GAP + 1.75)
 		var pa := a + off
@@ -335,34 +415,47 @@ func _station(line: Dictionary, s0: float) -> void:
 		L._kbeam(k, pa + Vector3.DOWN * 0.1, pb + Vector3.DOWN * 0.1, 3.5, 2.2, PLATFORM)
 		L._kbeam(k, pa + side * sgn * -1.72 + Vector3.UP * 0.96, pb + side * sgn * -1.72 + Vector3.UP * 0.96,
 			0.06, 0.04, Color(0.95, 0.8, 0.15), false)  # yellow safety line
-		# Canopy: columns down the outer edge, a roof sloping to the track.
+		# Structural cantilever brackets underneath tying the platform cleanly into the viaduct girder.
+		var br_a := a + side * sgn * (PLATFORM_GAP - 0.15) + Vector3.DOWN * 1.15
+		var br_b := b + side * sgn * (PLATFORM_GAP - 0.15) + Vector3.DOWN * 1.15
+		InfraKit.platform_brackets(k["kit_meshes"], br_a, br_b, side * sgn, 3.55, 1.75, 7.8, 0.55)
+		# Canopy: substantial architectural columns with cross-ribs, glazed wind screen, and deep fascia roof.
 		var t := 4.0
 		while t < STATION_LEN - 2.0:
-			var q := pa.lerp(pb, t / STATION_LEN) + side * sgn * 1.3
-			L._kbeam(k, q + Vector3.UP * 1.0, q + Vector3.UP * 4.6, 0.25, 0.25, CANOPY)
-			t += 10.0
-		var ra := pa + side * sgn * 0.2 + Vector3.UP * 4.75
-		var rb := pb + side * sgn * 0.2 + Vector3.UP * 4.75
-		L._kbeam(k, ra, rb, 4.4, 0.18, CANOPY)
-		L._kbeam(k, ra + side * sgn * -2.15 + Vector3.DOWN * 0.25, rb + side * sgn * -2.15 + Vector3.DOWN * 0.25,
-			0.12, 0.5, Color(0.72, 0.09, 0.08), false)  # crimson fascia
-		# Back wall with a glass screen, and a name board in the middle.
-		L._kbeam(k, pa + side * sgn * 1.7 + Vector3.UP * 1.6, pb + side * sgn * 1.7 + Vector3.UP * 1.6, 0.12, 1.2,
-			Color(0.3, 0.38, 0.42), false)
-		var m := (pa + pb) * 0.5 + side * sgn * 1.55 + Vector3.UP * 3.3
-		L._kbeam(k, m - d * 2.4, m + d * 2.4, 0.1, 0.7, Color(0.08, 0.16, 0.36), false)
+			var q := pa.lerp(pb, t / STATION_LEN) + side * sgn * 1.42
+			L._kbeam(k, q + Vector3.UP * 1.0, q + Vector3.UP * 4.75, 0.38, 0.34, CANOPY)
+			# Cantilever roof rib reaching across the platform.
+			L._kbeam(k, q + Vector3.UP * 4.55, q - side * sgn * 3.35 + Vector3.UP * 4.55, 0.24, 0.28, CANOPY, false)
+			t += 9.5
+		var ra := pa + side * sgn * 0.2 + Vector3.UP * 4.82
+		var rb := pb + side * sgn * 0.2 + Vector3.UP * 4.82
+		L._kbeam(k, ra, rb, 4.7, 0.34, CANOPY)
+		L._kbeam(k, ra + side * sgn * -2.30 + Vector3.DOWN * 0.22, rb + side * sgn * -2.30 + Vector3.DOWN * 0.22,
+			0.14, 0.55, Color(0.72, 0.09, 0.08), false)  # crimson fascia
+		# Back wall with solid architectural dado + glass wind screen, and a name board in the middle.
+		L._kbeam(k, pa + side * sgn * 1.68 + Vector3.UP * 1.38, pb + side * sgn * 1.68 + Vector3.UP * 1.38, 0.18, 0.82,
+			CONCRETE_DK)
+		L._kbeam(k, pa + side * sgn * 1.70 + Vector3.UP * 2.55, pb + side * sgn * 1.70 + Vector3.UP * 2.55, 0.10, 1.55,
+			Color(0.28, 0.38, 0.44), false)
+		var m := (pa + pb) * 0.5 + side * sgn * 1.52 + Vector3.UP * 3.45
+		L._kbeam(k, m - d * 2.6, m + d * 2.6, 0.12, 0.72, Color(0.08, 0.16, 0.36), false)
 	# Switchback stairs down to a clear bit of pavement, a walkway across to
 	# the platform (CityInfrastructure).
 	if c.x > CityLayout.RIVER_EDGE:
 		CityInfrastructure.station_access(L, k, c, d, side)
 	else:
-		# (Westbank's quay plaza: a stair tower on the outside of the loop.)
+		# (Westbank's quay plaza: architectural glazed transit pavilion + enclosed skywalk.)
 		var bend := _at(pts, s0 + 30.0) + _at(pts, s0 - 30.0) - c * 2.0
 		var out := -side if Vector3(bend.x, 0.0, bend.z).dot(side) > 0.0 else side
-		var tw := c + out * 9.0
+		var tw := c + out * 10.5
 		var gy := ground(tw.x, tw.z)
-		L._kbeam(k, Vector3(tw.x, gy, tw.z), Vector3(tw.x, c.y + 5.0, tw.z), 4.0, 4.0, Color(0.36, 0.38, 0.4))
-		L._kbeam(k, Vector3(tw.x, c.y + 5.0, tw.z), Vector3(tw.x, c.y + 5.3, tw.z), 4.6, 4.6, CANOPY)
+		InfraKit.pavilion(k["kit_meshes"], Vector3(tw.x, gy, tw.z), c.y + 4.4, out, 5.4, 6.2, 1.5, 2.8)
+		L._box(tw.x - 2.6, tw.z - 2.6, tw.x + 2.6, tw.z + 2.6, gy - 0.3, c.y + 4.5)
+		var plat_edge := c + out * (PLATFORM_GAP + 3.4) + Vector3.UP
+		var tw_top := Vector3(tw.x, c.y + 1.0, tw.z) - out * 2.6
+		if tw_top.distance_to(plat_edge) > 0.8:
+			InfraKit.skywalk(k["kit_meshes"], tw_top, plat_edge, 3.2, 3.2, 4.5)
+			L._kbeam(k, tw_top + Vector3.DOWN * 0.16, plat_edge + Vector3.DOWN * 0.16, 2.8, 0.32, PLATFORM)
 
 
 # ------------------------------------------------------- the strait bridge
@@ -390,6 +483,8 @@ func _strait_bridge(pts: PackedVector3Array) -> void:
 	for sz: float in [-1.0, 1.0]:
 		L._kbeam(k, Vector3(CityLayout.FAR_SHORE - 6.0, dy - 1.2, zc + sz * (w + 0.3)),
 			Vector3(CityLayout.RIVER_EDGE + 6.0, dy - 1.2, zc + sz * (w + 0.3)), 0.6, 2.6, ARCH_WHITE.darkened(0.15))
+	L.dress_deck_soffit(k, Vector3(CityLayout.FAR_SHORE - 6.0, dy - 1.62, zc),
+		Vector3(CityLayout.RIVER_EDGE + 6.0, dy - 1.62, zc), w - 0.65, 0.86)
 	# Piers: a pair of columns under the two tracks, a cap beam across.
 	var piers: Array = [CityLayout.FAR_SHORE + 25.0, ARCH_X[0], ARCH_X[1], -45.0, 0.0]
 	for x: float in piers:

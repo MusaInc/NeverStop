@@ -58,6 +58,19 @@ var rng := RandomNumberGenerator.new()
 var active := false
 var time := 0.0
 var heat := 1
+## Intensity (owner, 2026-12-04): every heat on the HUD is ten of the old
+## scale – heat 1 is the old heat 10 (the whole city after you from the
+## first second), heat 2 the old 20, and so on. `heat` is what the player
+## sees; level() is what the police respond to.
+const LEVEL_PER_HEAT := 10
+## Units on the map at once (physical + en route): the old heat 10's 120 was
+## measured flat; past it the pressure grows through who comes and how, not
+## how many points the CPU walks.
+const TOTAL_CAP := 150
+
+
+func level() -> int:
+	return heat * LEVEL_PER_HEAT
 var heat_bonus := 0.0
 var units: Array[PoliceUnit] = []
 var pool := {}                 # kind -> Array[Car]
@@ -147,12 +160,19 @@ func heat_for_time(t: float) -> int:
 
 
 func plan() -> Dictionary:
-	var h := mini(heat, 6)
+	var lv := level()
+	var h := mini(lv, 6)
 	var p: Dictionary = HEAT_PLAN[h].duplicate()
-	if heat > 6:
-		# Heat 7+: the whole city mobilises.
-		p["units"] = 22 + (heat - 6) * 3
-		p["total"] = 60 + (heat - 6) * 15
+	if lv > 6:
+		# Level 7+: the whole city mobilises.
+		p["units"] = 22 + (lv - 6) * 3
+		p["total"] = mini(60 + (lv - 6) * 15, TOTAL_CAP)
+	if lv >= 30:
+		p["kinds"] = ["interceptor", "heavy", "heavy", "interceptor"]
+		p["roles"] = ["aggressor", "aggressor", "aggressor", "interceptor", "heavy", "blocker"]
+	elif lv >= 20:
+		p["kinds"] = ["interceptor", "interceptor", "heavy", "patrol"]
+		p["roles"] = ["aggressor", "aggressor", "pursuer", "interceptor", "heavy", "blocker"]
 	p["units"] = mini(p["units"], max_cars)
 	return p
 
@@ -281,11 +301,11 @@ func _dispatch(dt: float) -> void:
 	if _spawn_t > 0.0:
 		return
 	var p := plan()
-	_spawn_t = rng.randf_range(0.6, 1.4) / (1.0 + (heat - 1) * 0.3)
+	_spawn_t = rng.randf_range(0.6, 1.4) / (1.0 + (level() - 1) * 0.3)
 	# Units en route (tier C) plus cars: keep the total topped up, several
 	# at a time once the heat is on (the whole city converges fast).
 	var want_total: int = p["total"]
-	for k in clampi(1 + heat / 2, 1, 4):
+	for k in clampi(1 + level() / 2, 1, 4):
 		if alive_count() >= want_total:
 			return
 		var kinds: Array = p["kinds"]
@@ -293,7 +313,7 @@ func _dispatch(dt: float) -> void:
 		var role: String = roles[rng.randi() % roles.size()]
 		var kind: String = kinds[rng.randi() % kinds.size()]
 		if role == "heavy":
-			kind = "heavy" if heat >= 3 else "patrol"
+			kind = "heavy" if level() >= 3 else "patrol"
 		var u := _new_unit(kind, role)
 		if u == null:
 			return
@@ -315,8 +335,8 @@ func _new_unit(kind: String, role: String) -> PoliceUnit:
 	u.s = spot["s"]
 	u.pos = net.lane_point(u.lane, u.s)
 	u.heading = net.lane_dir(u.lane, u.s)
-	u.skill = clampf(rng.randf_range(0.74, 0.92) + heat * 0.01, 0.7, 0.98)
-	u.aggression = clampf(rng.randf_range(0.3, 0.8) + heat * 0.04, 0.0, 1.0)
+	u.skill = clampf(rng.randf_range(0.74, 0.92) + level() * 0.01, 0.7, 0.98)
+	u.aggression = clampf(rng.randf_range(0.3, 0.8) + level() * 0.04, 0.0, 1.0)
 	u.flank = rng.randf_range(-2.5, 2.5)
 	u.road_speed = (CarCatalog.police_spec(kind)["top_speed"] as float) * 0.8
 	u.tier = PoliceUnit.Tier.C
@@ -471,7 +491,9 @@ func _watchdog(u: PoliceUnit, dt: float, pp: Vector3) -> bool:
 	var off_road := (nr.is_empty() or float(nr["dist"]) > 16.0) and p.distance_to(pp) > 40.0
 	u.off_t = u.off_t + 0.5 if off_road else 0.0
 	u.inside_t = u.inside_t + 0.5 if _inside_world(c) else 0.0
-	var bad := u.inside_t >= 1.0 or u.off_t >= 6.0 or u.idle_t >= 6.0
+	# (Off the road out of view: back onto the graph after 4 s – at the ×10
+	# heat, pile-ups knock far more cars off than they used to.)
+	var bad := u.inside_t >= 1.0 or u.off_t >= 6.0 or u.idle_t >= 6.0 or (u.off_t >= 4.0 and not _visible(p + Vector3.UP))
 	if not bad:
 		return false
 	var seen := _visible(p + Vector3.UP)
@@ -533,11 +555,11 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 	if sees and d < 70.0:
 		match u.role:
 			"aggressor", "heavy":
-				u.state = "ram" if (u.aggression > 0.45 or heat >= 4) else "pursue"
+				u.state = "ram" if (u.aggression > 0.45 or level() >= 4) else "pursue"
 			"interceptor", "blocker":
 				u.state = "block" if ahead_of_player and d < 60.0 and player.speed > 8.0 else "pursue"
 			_:
-				u.state = "ram" if (heat >= 3 and u.aggression > 0.7 and d < 25.0) else "pursue"
+				u.state = "ram" if (level() >= 3 and u.aggression > 0.7 and d < 25.0) else "pursue"
 	elif u.state in ["pursue", "ram", "block"]:
 		u.state = "respond" if u.role != "interceptor" else "intercept"
 	match u.state:
@@ -809,7 +831,9 @@ func _cleanup(pp: Vector3) -> void:
 		var u: PoliceUnit = wrecks[i]
 		var far := u.car.global_position.distance_to(pp) > 160.0 and not _visible(u.car.global_position + Vector3.UP)
 		var sunk := u.car.in_water and u.wrecked_t > 4.0
-		if far or sunk or (i < wrecks.size() - max_wrecks and u.wrecked_t > 4.0):
+		# (A wreck a pile-up shoved into a wall: cleared once out of view.)
+		var buried := u.wrecked_t > 1.0 and _inside_world(u.car) and not _visible(u.car.global_position + Vector3.UP)
+		if far or sunk or buried or (i < wrecks.size() - max_wrecks and u.wrecked_t > 4.0):
 			_return_car(u)
 	var keep: Array[PoliceUnit] = []
 	for u in units:
@@ -822,10 +846,10 @@ func _cleanup(pp: Vector3) -> void:
 
 # ---------------------------------------------------------------- roadblocks
 func _roadblocks_update(dt: float) -> void:
-	if heat >= 2:
+	if level() >= 2:
 		_rb_t -= dt
 		if _rb_t <= 0.0:
-			_rb_t = rng.randf_range(20.0, 30.0) / (1.0 + (heat - 2) * 0.15)
+			_rb_t = rng.randf_range(20.0, 30.0) / (1.0 + (level() - 2) * 0.15)
 			_spawn_roadblock()
 	var pp := player.global_position
 	var keep: Array = []
@@ -879,13 +903,13 @@ func _spawn_roadblock() -> void:
 		p = (p + (other["pos"] as Vector3)) * 0.5
 	var right := Vector3(-dir.z, 0.0, dir.x)
 	var rb := {"pos": p, "dir": dir, "units": [], "spikes": null, "passed": false, "t": 0.0}
-	var n := 2 if heat < 5 else 3
+	var n := 2 if level() < 5 else 3
 	var gap := rng.randi() % (n + 1)  # a gap somewhere – escapable by design
 	var slots := [-6.0, 0.0, 6.0] if n == 3 else [-3.5, 3.5]
 	for i in slots.size():
 		if i == gap and n == 3:
 			continue
-		var kind := "heavy" if heat >= 4 and i == 1 else "patrol"
+		var kind := "heavy" if level() >= 4 and i == 1 else ("interceptor" if level() >= 30 else "patrol")
 		var u := PoliceUnit.new()
 		u.id = _next_id
 		_next_id += 1
@@ -908,7 +932,7 @@ func _spawn_roadblock() -> void:
 		u.spawn_time = time
 		units.append(u)
 		(rb["units"] as Array).append(u.id)
-	if heat >= 3:
+	if level() >= 3:
 		var sp := SpikeStrip.new()
 		sp.player = player
 		add_child(sp)
@@ -922,7 +946,7 @@ func _spawn_roadblock() -> void:
 
 # ---------------------------------------------------------------- helicopter
 func _heli_update() -> void:
-	if heat >= 3 and heli == null:
+	if level() >= 3 and heli == null:
 		heli = PoliceHeli.new()
 		heli.target = player
 		add_child(heli)
@@ -971,12 +995,9 @@ func unit_markers() -> Array:
 
 func _heat_radio(h: int) -> String:
 	match h:
-		2: return "All units: suspect is not stopping. Additional units responding."
-		3: return "Pursuit escalated. Interceptors and roadblocks authorised."
-		4: return "Heavy units deployed. Air support inbound. Spike strips authorised."
-		5: return "Every available unit, converge on the suspect."
-		6: return "Citywide alert. Nobody goes home until this car stops."
-	return "Heat level %d. The whole city is after you." % h
+		2: return "All units: interceptors and heavy units only. Ram on sight."
+		3: return "Citywide lockdown. Heavy armour on every road."
+	return "Heat level %d. Nothing is held back." % h
 
 
 static func _compass(d: Vector3) -> String:

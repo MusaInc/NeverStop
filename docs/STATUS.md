@@ -1,3 +1,10 @@
+# Status: 2026-12-04 (2.0.1, branch `next-gen`)
+
+- **Map: WorldState's, exactly** (owner's call): the island city, Westbank, Skyport Island (airport, marina, high-rise, its bridges) and the strait's landforms. The Diagonal Expressway and Harbour Point are gone. Police and traffic route onto Skyport (RoadNet takes its lanes). Minimap reaches Skyport.
+- **Heat ×10** (owner's call): heat 1 is the old heat 10 (≈120 units, rams, roadblocks every 8–12 s, spikes, helicopter from the first second), heat 2 the old 20 (interceptors and heavies), heat 3 the old 30 (no patrol cars, interceptor roadblocks). Units capped at 150 for frame time. Score and music run on the police level (×10). Heat achievements rescaled (2/3/5/7, Kestrel 3); old saves' best heat divided by 10.
+- 2.0.0 also fixed: civilian car models had come from an older WorldState checkout; now 0.33's.
+- Not done: device checks, human play of the new intensity (it is much harder from the first second, including the first-run coach).
+
 # Status: 2026-12-04 (2.0.0, branch `next-gen`)
 
 - Next-generation overhaul from WorldState 0.33 (read-only source): vehicles, world look, HUD, driving feel, audio/haptics, performance. Detail, transfer matrix and stage results in `docs/NEXT_GEN.md`.

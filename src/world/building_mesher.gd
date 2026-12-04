@@ -8,9 +8,21 @@ extends RefCounted
 const KIND_WALL := 0.0
 const KIND_TRIM := 1.0
 const KIND_ROOF := 2.0
+const METAL_ROOF := 8.0
 const KIND_GLASS := 3.0
 const KIND_SIGN := 4.0
 const KIND_SHORE := 5.0   # rock / sand round the island (ground.gdshader shades it)
+const KIND_STONE := 6.0   # dressed-stone base course (ashlar, no windows)
+const KIND_BRIDGE_ROAD := 7.0
+const TRIM_PORTAL_LAMP := 50.0    # KIND_TRIM style: warm emissive brass entrance lantern
+const TRIM_BALCONY_GLASS := 52.0  # KIND_TRIM style: dark-tinted glass balustrade panel
+const PITCHED_COLORS := [
+	Color(0.24, 0.27, 0.31),  # slate blue-grey
+	Color(0.20, 0.21, 0.23),  # dark charcoal slate
+	Color(0.56, 0.28, 0.20),  # warm terracotta
+	Color(0.46, 0.30, 0.24),  # weathered clay
+	Color(0.28, 0.31, 0.30),  # coastal lead-slate
+]
 const ROOF_COLOR := Color(0.40, 0.40, 0.41)
 ## Roof finishes picked per building: gravel, tar, pale concrete, rust, green.
 const ROOF_COLORS := [Color(0.40, 0.40, 0.41), Color(0.24, 0.25, 0.27), Color(0.6, 0.59, 0.56),
@@ -22,7 +34,10 @@ const BRIDGE_RED := Color(0.66, 0.17, 0.12)
 ## Shop awnings at street level (brand-friendly, slightly muted).
 const AWNING_COLORS := [Color(0.72, 0.16, 0.14), Color(0.13, 0.36, 0.3), Color(0.15, 0.22, 0.42),
 	Color(0.85, 0.62, 0.18), Color(0.86, 0.82, 0.72), Color(0.42, 0.18, 0.36)]
-const LEDGE_EVERY := 14.4   # m: a stone ledge every four floors on masonry facades
+# Match the face grid in building.gdshader. Storey boundaries are used
+# for real slabs, fire escapes and façade trims.
+const FACADE_BAYS := [Vector2(3.0, 3.6), Vector2(3.2, 3.0), Vector2(1.6, 3.8),
+	Vector2(4.0, 4.4), Vector2(2.6, 3.6), Vector2(3.6, 4.2), Vector2(1.5, 3.7), Vector2(2.2, 3.6)]
 const KERB := 0.15        # m: pavement blocks stand this far above the road
 const PARAPET := 0.3       # m: roof-edge lip; under Player.STEP_MAX, so a run steps onto it
 const PARAPET_T := 0.3     # m: its thickness
@@ -236,11 +251,28 @@ func beam(a: Vector3, b: Vector3, w: float, h: float, col: Color, kind := KIND_T
 			quad(v[0], v[1], v[2], v[3], n2, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, col, kind, 0, 0)
 
 
-## Solid axis-aligned box (walls, top, bottom) in one flat colour.
-func solid(x0: float, z0: float, x1: float, z1: float, y0: float, y1: float, col: Color, kind := KIND_TRIM) -> void:
-	walls(x0, z0, x1, z1, y0, y1, col, kind, 0, 0)
-	top(x0, z0, x1, z1, y1, col, kind, 0, 0)
-	bottom(x0, z0, x1, z1, y0, col.darkened(0.25), kind, 0, 0)
+## Solid axis-aligned box (walls, top, bottom) in one flat colour, with optional
+## KIND_TRIM shader style code and baked contact AO on small architectural trim.
+func solid(x0: float, z0: float, x1: float, z1: float, y0: float, y1: float, col: Color, kind := KIND_TRIM, style := 0.0) -> void:
+	var wall_start := colors.size()
+	walls(x0, z0, x1, z1, y0, y1, col, kind, style, 0)
+	if kind == KIND_TRIM and style < 49.0 and (y1 - y0) < 3.0:
+		# Subtle bottom-edge contact AO on balconies, ledges, plinths and trim.
+		for idx in range(wall_start, colors.size(), 4):
+			for bot_off in [2, 3]:
+				var c2: Color = colors[idx + bot_off]
+				colors[idx + bot_off] = Color(c2.r * 0.88, c2.g * 0.88, c2.b * 0.88, c2.a)
+	top(x0, z0, x1, z1, y1, col, kind, style, 0)
+	bottom(x0, z0, x1, z1, y0, col.darkened(0.30), kind, style, 0)
+
+
+## Darkens the bottom two vertices of every quad added since `start_idx` in
+## `colors` (used to bake zero-cost contact AO on plinths and parapet bases).
+func _bake_quad_bottom_ao(start_idx: int, factor: float) -> void:
+	for idx in range(start_idx, colors.size(), 4):
+		for bot_off in [2, 3]:
+			var c2: Color = colors[idx + bot_off]
+			colors[idx + bot_off] = Color(c2.r * factor, c2.g * factor, c2.b * factor, c2.a)
 
 
 ## Square lattice mast (4 chords, zig-zag bracing on every face).
@@ -317,7 +349,11 @@ func _add_building(b: Dictionary, detailed: bool) -> void:
 			return
 		"plain":
 			for t in b["tiers"]:
-				solid(t[0], t[1], t[2], t[3], t[4], t[5], b["color"])
+				if b.get("ashlar", false):
+					walls(t[0], t[1], t[2], t[3], t[4], t[5], b["color"], KIND_STONE, 0.0, b["seed"], 0.0)
+					top(t[0], t[1], t[2], t[3], t[5], b["color"], KIND_TRIM, 0.0, 0.0)
+				else:
+					solid(t[0], t[1], t[2], t[3], t[4], t[5], b["color"])
 			return
 	var style := float(b["style"])
 	var seed: float = b["seed"]
@@ -334,8 +370,16 @@ func _add_building(b: Dictionary, detailed: bool) -> void:
 	if bc.has_volume():
 		# On a slope the lot is level at its uphill corner; down the hill the
 		# building stands on a dressed-stone base course to the street.
+		# (KIND_STONE, not KIND_WALL: as a wall the facade shader painted
+		# windows and shop glass on it, a strip of half-buried fake shops
+		# along the foot of every building on a slope.)
 		var stone := Color(0.56, 0.53, 0.48) if _glassy(b) else trim.darkened(0.18)
-		solid(bc.position.x, bc.position.z, bc.end.x, bc.end.z, bc.position.y, bc.end.y, stone, KIND_WALL)
+		# (UV.y from 0 at its foot, 0.3 m under the street: the shader's grime line.)
+		# (Its "style" carries its height for building.gdshader – 10 + quarter
+		# metres – so graffiti sits under its top, clear of the street.)
+		walls(bc.position.x, bc.position.z, bc.end.x, bc.end.z, bc.position.y, bc.end.y, stone, KIND_STONE,
+			10.0 + minf(floorf((bc.end.y - bc.position.y) * 4.0), 80.0), seed, 0.0)
+		top(bc.position.x, bc.position.z, bc.end.x, bc.end.z, bc.end.y, stone.lightened(0.05), KIND_TRIM, 0, 0)
 	if shaped(b):
 		_add_shaped(b, detailed, style, seed, col, wall_kind, trim, roof, base, glassy)
 		return
@@ -349,37 +393,219 @@ func _add_building(b: Dictionary, detailed: bool) -> void:
 		var y1: float = t[5]
 		var apt: Dictionary = b.get("apt", {})
 		var has_apt := not apt.is_empty() and int(apt["t"]) == i
-		if has_apt:
-			walls(x0, z0, x1, z1, y0, y1, col, wall_kind, style, seed, y0 - base, apt)
-		else:
-			walls(x0, z0, x1, z1, y0, y1, col, wall_kind, style, seed, y0 - base)
+		var street_front := i == 0 and b.has("street_use")
+		var shell_style := style
+		if i == 0 and apt.get("ground", false):
+			shell_style += 60.0 if apt.get("flagship", false) else 20.0
+		elif i == 0 and residential_tower(b):
+			shell_style += 80.0   # (a residential street floor: building.gdshader)
+		var opening := apt if has_apt and (detailed or not street_front) else {}
+		if i == 0 and not apt.is_empty() and apt.has("core") and not apt.get("ground", false):
+			# The home's street door into its lobby (the bottom tier).
+			var door := Apartments.core_door(apt)
+			if not door.is_empty():
+				if opening.is_empty():
+					opening = {"face": -1, "wins": [door]}
+				else:
+					opening = opening.duplicate()
+					opening["wins"] = (opening.get("wins", []) as Array) + [door]
+		_facade_tier(t, col, wall_kind, shell_style, seed, base, opening)
+		if street_front and detailed:
+			_street_front_proxy(t, apt, col, seed)
+		if detailed and i == 0 and b["kind"] == "normal" and _on_ground(b, t):
+			_frontage_courses(t, int(style), seed, col, trim, apt)
+			_shopfront_frames(t, int(style), seed, col, trim, apt)
 		if b["kind"] == "bridge" or _overhangs(tiers, i) or not _on_ground(b, t) and i == 0:
 			# Underside: sky bridges, cantilevered tiers, towers' first tier
 			# (hidden on their podium, but they never show a hole).
-			bottom(x0, z0, x1, z1, y0, trim if b["kind"] == "bridge" else col.darkened(0.25), KIND_TRIM, style, seed)
+			bottom(x0, z0, x1, z1, y0, trim.darkened(0.18) if b["kind"] == "bridge" else col.darkened(0.32), KIND_TRIM, style, seed)
+		var pitched := i == tiers.size() - 1 and _has_pitched_roof(b)
 		if detailed:
 			var o := cornice_out(b)
 			var ch := cornice_h(b)
+			var c_start := colors.size()
 			walls(x0 - o, z0 - o, x1 + o, z1 + o, y1 - ch * 0.5, y1 + ch * 0.5, trim, KIND_TRIM, style, seed)
-			bottom(x0 - o, z0 - o, x1 + o, z1 + o, y1 - ch * 0.5, trim, KIND_TRIM, style, seed)
-			roof_top(x0 - o, z0 - o, x1 + o, z1 + o, y1 + ch * 0.5, roof, seed)
-			if b["kind"] != "bridge":
+			_bake_quad_bottom_ao(c_start, 0.88)
+			bottom(x0 - o, z0 - o, x1 + o, z1 + o, y1 - ch * 0.5, trim.darkened(0.28), KIND_TRIM, style, seed)
+			roof_top(x0 - o, z0 - o, x1 + o, z1 + o, y1 + ch * 0.5, roof, seed, style)
+			if pitched:
+				_pitched_roof(b, t, y1 + ch * 0.5, o, col, trim, true)
+			elif b["kind"] != "bridge":
 				_parapet(x0 - o, z0 - o, x1 + o, z1 + o, y1 + ch * 0.5, trim)
-				if not glassy and not has_apt:
-					_ledges(x0, z0, x1, z1, y0, y1, trim, style, seed, base)
+			if b["kind"] != "bridge" and not glassy and not has_apt:
+				_ledges(x0, z0, x1, z1, y0, y1, trim, style, seed, base)
 			# Ground-floor plinth band on the base tier.
 			if _has_plinth(b, i):
-				var po := PLINTH_OUT
-				var ph := base + PLINTH_H
-				walls(x0 - po, z0 - po, x1 + po, z1 + po, base, ph, col.darkened(0.3), KIND_TRIM, style, seed)
-				top(x0 - po, z0 - po, x1 + po, z0, ph, col.darkened(0.3), KIND_TRIM, style, seed)
-				top(x0 - po, z1, x1 + po, z1 + po, ph, col.darkened(0.3), KIND_TRIM, style, seed)
-				top(x0 - po, z0, x0, z1, ph, col.darkened(0.3), KIND_TRIM, style, seed)
-				top(x1, z0, x1 + po, z1, ph, col.darkened(0.3), KIND_TRIM, style, seed)
+				var plinth_color := col.darkened(0.3)
+				var dzp := Apartments.door_zone(b.get("apt", {})) if b.get("apt", {}).has("core") else AABB()
+				for section in _plinth_sections(b):
+					if dzp.has_volume() and section.intersects(dzp):
+						continue
+					var p := section.position
+					var e := section.end
+					var p_start := colors.size()
+					walls(p.x, p.z, e.x, e.z, p.y, e.y, plinth_color, KIND_TRIM, style, seed)
+					_bake_quad_bottom_ao(p_start, 0.86)
+					top(p.x, p.z, e.x, e.z, e.y, plinth_color.lightened(0.05), KIND_TRIM, style, seed)
 				for aw in awning_runs(b):
 					_awning(aw[0], aw[1], aw[2], aw[3], (aw[3] as Color).darkened(0.15))
 		else:
-			roof_top(x0, z0, x1, z1, y1, roof, seed)
+			roof_top(x0, z0, x1, z1, y1, roof, seed, style)
+			if pitched:
+				_pitched_roof(b, t, y1, 0.15, col, trim, false)
+
+
+static func _facade_seed(seed: float) -> float:
+	return floorf(clampf(seed, 0.0, 0.999999) * 256.0) / 256.0
+
+
+## Projecting courses and piers on the two main elevations. They are
+## shallow enough to sit outside the window reveals and above the room
+## openings. Their faces join the chunk's existing detailed building mesh.
+func _frontage_courses(t: Array, style: int, seed: float, col: Color, trim: Color, unit: Dictionary) -> void:
+	if style in [CityLayout.Style.WAREHOUSE, CityLayout.Style.GLASS, CityLayout.Style.DARK_GLASS]:
+		return
+	var base := float(t[4])
+	var ground_room := bool(unit.get("ground", false))
+	var bottom := maxf(base + 3.8, float(unit["y1"]) + 0.59) if ground_room else base + 3.8
+	var top_y := minf(base + 2.0 * facade_storey(style, seed) - 0.18, float(t[5]) - 0.58)
+	if top_y - bottom < 0.56:
+		return
+	var long_side := 0 if float(t[2]) - float(t[0]) >= float(t[3]) - float(t[1]) else 1
+	var masonry := style != CityLayout.Style.MODERN
+	var dressed := col.lerp(trim, 0.72 if masonry else 0.37).darkened(0.12)
+	var projection := 0.13 if masonry else 0.076
+	for side in [long_side, long_side + 2]:
+		var face := _face(t, side)
+		var span: float = face[3]
+		if span < 10.0:
+			continue
+		var grid := facade_bays(style, span, seed)
+		var rail := _fbox(face, 0.08, span - 0.08, -0.008, projection, top_y - 0.105, top_y + 0.075)
+		_trim_box(rail, dressed)
+		# Pilasters break the elevation into groups of two or three bays.
+		var pitch := 2 + int(fposmod(seed * 29.3, 1.0) > 0.48)
+		var step_bays := maxi(pitch, ceili(grid.z / 5.0))
+		for bay in range(step_bays, int(grid.z), step_bays):
+			var centre := grid.x + grid.y * bay
+			var half_width := minf(grid.y * 0.115, 0.22)
+			var pier := _fbox(face, centre - half_width, centre + half_width, -0.006, projection * 0.72, bottom, top_y - 0.085)
+			_fin(pier, face[2], dressed.darkened(0.11))
+
+
+## Physical 3D framing for non-enterable commercial shopfronts (matches
+## building.gdshader's 6 m shopfront bay grid so windows sit recessed behind
+## projecting piers, fascia cornice, stall-riser sill and doorway hood).
+func _shopfront_frames(t: Array, style: int, seed: float, col: Color, trim: Color, unit: Dictionary) -> void:
+	if bool(unit.get("ground", false)) or style == CityLayout.Style.WAREHOUSE or (unit.has("core") and not unit.get("ground", false)):
+		return
+	var q := floorf(fposmod(seed, 1.0) * 256.0) / 256.0
+	if fposmod(q * 5.37 + 0.21, 1.0) >= 0.5:
+		return
+	var base := float(t[4])
+	if float(t[5]) - base < 5.0:
+		return
+	var curtain := style in [CityLayout.Style.GLASS, CityLayout.Style.DARK_GLASS]
+	var frame_col := col.darkened(0.55) if curtain else col.lerp(trim, 0.52).darkened(0.16)
+	var metal_col := Color(0.11, 0.12, 0.13)
+	var long_side := 0 if float(t[2]) - float(t[0]) >= float(t[3]) - float(t[1]) else 1
+	for side in [long_side, long_side + 2]:
+		var face := _face(t, side)
+		var span: float = face[3]
+		if span < 7.0:
+			continue
+		# Projecting fascia cornice cap & soffit above the 3.7..4.55 m shop signboard.
+		_trim_box(_fbox(face, 0.06, span - 0.06, -0.01, 0.26, base + 4.46, base + 4.64), frame_col.lightened(0.06))
+		_trim_box(_fbox(face, 0.06, span - 0.06, -0.01, 0.18, base + 3.60, base + 3.74), frame_col.darkened(0.08))
+		# Stall-riser plinth sill along the base of the display windows.
+		_trim_box(_fbox(face, 0.06, span - 0.06, -0.01, 0.14, base + 0.52, base + 0.64), frame_col)
+		# Projecting bay piers (every 6 m, aligned to continuous perimeter u matching
+		# building.gdshader and awning_runs) + central recessed-door canopy hoods.
+		var origin: float = face[4]
+		var bay0 := ceili(origin / 6.0)
+		var bay1 := floori((origin + span) / 6.0)
+		for bay in range(bay0, bay1 + 1):
+			var px := clampf(float(bay) * 6.0 - origin, 0.18, span - 0.18)
+			_trim_box(_fbox(face, px - 0.18, px + 0.18, -0.01, 0.22, base, base + 4.52), frame_col.darkened(0.06))
+		for bay in range(bay0 - 1, bay1 + 1):
+			var cx := float(bay) * 6.0 + 3.0 - origin
+			if cx - 0.85 > 0.25 and cx + 0.85 < span - 0.25:
+				# Projecting doorway canopy / transom hood over the central shop door.
+				_trim_box(_fbox(face, cx - 0.72, cx + 0.72, -0.01, 0.34, base + 2.54, base + 2.68), metal_col)
+				# Vertical display mullions flanking the doorway.
+				for mx in [cx - 0.62, cx + 0.62]:
+					_trim_box(_fbox(face, mx - 0.045, mx + 0.045, -0.005, 0.11, base + 0.62, base + 3.62), metal_col)
+
+
+func _trim_box(b: AABB, c: Color) -> void:
+	var p := b.position
+	var e := b.end
+	walls(p.x, p.z, e.x, e.z, p.y, e.y, c, KIND_TRIM, 0.0, 0.0)
+	top(p.x, p.z, e.x, e.z, e.y, c.lightened(0.09), KIND_TRIM, 0.0, 0.0)
+	bottom(p.x, p.z, e.x, e.z, p.y, c.darkened(0.18), KIND_TRIM, 0.0, 0.0)
+
+
+static func facade_storey(style: int, seed: float) -> float:
+	var bay: Vector2 = FACADE_BAYS[style]
+	return bay.y * lerpf(0.94, 1.1, fposmod(_facade_seed(seed) * 13.71 + 0.43, 1.0))
+
+
+## x = corner clearance, y = fitted pitch, z = number of whole bays.
+static func facade_bays(style: int, width: float, seed: float) -> Vector3:
+	var q := _facade_seed(seed)
+	var bay: Vector2 = FACADE_BAYS[style]
+	var glazed := style in [CityLayout.Style.GLASS, CityLayout.Style.DARK_GLASS]
+	# The shader reads width in quarter metres. Fit the same count in
+	# those units, then convert the joints back to mesh-space metres.
+	var packed_width := maxf(floorf(width * 4.0) * 0.25, 0.25)
+	var stretch := width / packed_width
+	var corner := minf(packed_width * 0.16, 0.36 if glazed else 0.85)
+	var span := packed_width - 2.0 * corner
+	var h1 := fposmod(q * 7.13 + 0.17, 1.0)
+	var desired := bay.x * (lerpf(0.9, 2.1, h1) if glazed else lerpf(0.82, 1.32, h1))
+	if style == CityLayout.Style.BRICK and fposmod(q * 41.93 + 0.29, 1.0) < 0.3:
+		desired *= 1.45
+	var count := maxi(1, floori(span / desired + 0.5))
+	return Vector3(corner * stretch, span * stretch / count, float(count))
+
+
+static func _window_band(y0: float, y1: float, base: float, style: int, seed: float) -> Vector2:
+	var storey := facade_storey(style, seed)
+	var low := y0
+	var high := y1
+	# A tier that starts or ends partway through a floor gets an opaque
+	# base or cornice belt where a pane would otherwise be cut in half.
+	if y0 > base + 0.1 and fposmod(y0 - base, storey) > storey * 0.12:
+		low = minf(y1, base + ceilf((y0 - base) / storey) * storey)
+	var last := base + floorf((y1 - base) / storey) * storey
+	if y1 - last < storey * 0.94:
+		high = maxf(low, last)
+	return Vector2(low, high)
+
+
+func _facade_tier(t: Array, col: Color, kind: float, style: float, seed: float, base: float, opening: Dictionary) -> void:
+	var span := _window_band(t[4], t[5], base, int(style) % 20, seed)
+	var solid_style := fposmod(style, 20.0) + 40.0
+	if span.x > float(t[4]) + 0.001:
+		walls(t[0], t[1], t[2], t[3], t[4], span.x, col, kind, solid_style, seed, float(t[4]) - base, opening)
+	if span.y > span.x + 0.001:
+		walls(t[0], t[1], t[2], t[3], span.x, span.y, col, kind, style, seed, span.x - base, opening)
+	if float(t[5]) > span.y + 0.001:
+		walls(t[0], t[1], t[2], t[3], span.y, t[5], col, kind, solid_style, seed, span.y - base, opening)
+
+
+func _street_front_proxy(t: Array, opening: Dictionary, col: Color, seed: float) -> void:
+	var face := _face(t, int(opening["face"]))
+	var left := float(opening["oa0"]) + 0.07
+	var right := float(opening["oa1"]) - 0.07
+	var lo := float(opening["oy0"]) + 0.025
+	var hi := float(opening["oy1"]) - 0.045
+	var u := right - left
+	var h := hi - lo
+	quad(_fpt(face, left, -0.035, hi), _fpt(face, right, -0.035, hi),
+		_fpt(face, right, -0.035, lo), _fpt(face, left, -0.035, lo), face[2],
+		Vector2(0.0, h), Vector2(u, h), Vector2(u, 0.0), Vector2.ZERO, col, KIND_GLASS, 30.5, seed)
+
 
 
 ## Architectural features (features()) as their own mesh: CityWorld draws it
@@ -399,6 +625,8 @@ func _add_features(b: Dictionary) -> void:
 			continue  # skyline pieces: drawn with the building (add_skyline)
 		if d.size() > 2 and d[2] is Vector3:
 			_fin(bx, d[2], d[1])
+		elif d.size() > 2 and d[2] is float:
+			solid(bx.position.x, bx.position.z, bx.end.x, bx.end.z, bx.position.y, bx.end.y, d[1], KIND_TRIM, float(d[2]))
 		else:
 			solid(bx.position.x, bx.position.z, bx.end.x, bx.end.z, bx.position.y, bx.end.y, d[1])
 	for bm in f["beams"]:
@@ -477,8 +705,10 @@ static func base_course(b: Dictionary) -> AABB:
 	if base - foot < 0.05 or b["kind"] not in ["normal", "landmark", "frame"]:
 		return AABB()
 	var t: Array = b["tiers"][0]
-	var o := PLINTH_OUT + 0.05
-	return _aabb(t[0] - o, t[1] - o, t[2] + o, t[3] + o, foot - 0.3, base + CityTerrain.KERB)
+	var storefront := bool(b.get("apt", {}).get("ground", false))
+	var o := 0.025 if storefront else PLINTH_OUT + 0.05
+	var cap := base if storefront else base + CityTerrain.KERB
+	return _aabb(t[0] - o, t[1] - o, t[2] + o, t[3] + o, foot - 0.3, cap)
 
 
 ## True if tier i sticks out past the tier below it (a cantilever): its
@@ -504,8 +734,31 @@ static func _parapeted(b: Dictionary) -> bool:
 
 
 static func _has_plinth(b: Dictionary, tier: int) -> bool:
+	# (City Empire: no plinth band across a ground-floor shop's doorway.)
+	if tier == 0 and bool(b.get("apt", {}).get("ground", false)):
+		return false
 	return tier == 0 and _on_ground(b, b["tiers"][0]) and not _glassy(b) and b["kind"] != "bridge"
 
+
+static func _plinth_sections(b: Dictionary) -> Array[AABB]:
+	var tier: Array = b["tiers"][0]
+	var base := base_of(b)
+	var sections: Array[AABB] = []
+	var clear_entrances := int(b["style"]) != CityLayout.Style.WAREHOUSE and not ground_shops(b) and not residential_tower(b)
+	for side in 4:
+		var face := _face(tier, side)
+		var length: float = face[3]
+		var corner := PLINTH_OUT if side % 2 == 0 else 0.0
+		if clear_entrances and length > 7.25:
+			# Leave the face-centred doorway (building.gdshader) visible
+			# all the way to its threshold.
+			var middle := length * 0.5
+			var half_gap := 0.91
+			sections.append(_fbox(face, -corner, middle - half_gap, 0.0, PLINTH_OUT, base, base + PLINTH_H))
+			sections.append(_fbox(face, middle + half_gap, length + corner, 0.0, PLINTH_OUT, base, base + PLINTH_H))
+		else:
+			sections.append(_fbox(face, -corner, length + corner, 0.0, PLINTH_OUT, base, base + PLINTH_H))
+	return sections
 
 ## Height of the walkable roof of the top tier as drawn in the detailed LOD
 ## (props stand on it, collision matches it).
@@ -584,13 +837,15 @@ static func collision_boxes(b: Dictionary) -> Array[AABB]:
 	for i in tiers.size():
 		var t: Array = tiers[i]
 		var y1: float = t[5]
-		out.append(_aabb(t[0], t[1], t[2], t[3], t[4], y1 - ch * 0.5))
+		if not apt.is_empty() and int(apt["t"]) == i:
+			out.append_array(Apartments.split_tier(apt, _aabb(t[0], t[1], t[2], t[3], t[4], y1 - ch * 0.5)))
+		else:
+			out.append(_aabb(t[0], t[1], t[2], t[3], t[4], y1 - ch * 0.5))
 		out.append(_aabb(t[0] - o, t[1] - o, t[2] + o, t[3] + o, y1 - ch * 0.5, y1 + ch * 0.5))
-		if kind != "bridge":
+		if kind != "bridge" and not _has_pitched_roof(b):
 			_ring(out, t[0] - o, t[1] - o, t[2] + o, t[3] + o, y1 + ch * 0.5, y1 + ch * 0.5 + PARAPET, PARAPET_T)
 		if _has_plinth(b, i):
-			out.append(_aabb(t[0] - PLINTH_OUT, t[1] - PLINTH_OUT, t[2] + PLINTH_OUT, t[3] + PLINTH_OUT, base_of(b),
-				base_of(b) + PLINTH_H))
+			out.append_array(_plinth_sections(b))
 	for aw in awning_runs(b):
 		var a: Vector3 = aw[0]
 		var e: Vector3 = aw[1]
@@ -600,6 +855,14 @@ static func collision_boxes(b: Dictionary) -> Array[AABB]:
 		var hi := Vector3(maxf(a.x, far.x), ay + 0.18, maxf(a.z, far.z))
 		out.append(AABB(lo, hi - lo))
 	out.append_array(features(b)["col"])
+	# A home's tower core (lobby on the ground floor, the lift shaft up to
+	# the home): hollowed out of every box it passes through.
+	if not apt.is_empty() and apt.has("core"):
+		for cut in Apartments.core_cuts(apt):
+			var cut_out: Array[AABB] = []
+			for bx in out:
+				cut_out.append_array(Apartments.subtract(bx, cut))
+			out = cut_out
 	return out
 
 
@@ -614,18 +877,23 @@ static func _clear_of_apt(b: Dictionary, out: Dictionary) -> Dictionary:
 	var keep := AABB(Vector3(float(t[0]) - 4.0, float(apt["y0"]) - 3.0, float(t[1]) - 4.0),
 		Vector3(float(t[2]) - float(t[0]) + 8.0, float(apt["y1"]) - float(apt["y0"]) + 4.0, float(t[3]) - float(t[1]) + 8.0))
 	var res := {"draw": [], "col": [], "col_human": [], "beams": []}
+	var dz := Apartments.door_zone(apt)
 	for d in out["draw"]:
+		if dz.has_volume() and (d[0] as AABB).intersects(dz):
+			continue
 		if not (d[0] as AABB).intersects(keep):
 			res["draw"].append(d)
+	# (Nothing stands in, over or invisibly across the street door either:
+	# 2026-11-27, beams and features' collision were kept there.)
 	for c in out["col"]:
-		if not (c as AABB).intersects(keep):
+		if not (c as AABB).intersects(keep) and not (dz.has_volume() and (c as AABB).intersects(dz)):
 			res["col"].append(c)
 	for c in out.get("col_human", []):
-		if not (c as AABB).intersects(keep):
+		if not (c as AABB).intersects(keep) and not (dz.has_volume() and (c as AABB).intersects(dz)):
 			res["col_human"].append(c)
 	for bm in out["beams"]:
 		var bb := AABB(bm[0], Vector3.ZERO).expand(bm[1]).grow(0.3)
-		if not bb.intersects(keep):
+		if not bb.intersects(keep) and not (dz.has_volume() and bb.intersects(dz)):
 			res["beams"].append(bm)
 	for k in out:
 		if not res.has(k):
@@ -668,11 +936,7 @@ static func _fpt(f: Array, a: float, o: float, y: float) -> Vector3:
 ##   draw: [[AABB, Color]] solid boxes   beams: [[a, b, w, h, Color]]
 ##   col:  [AABB] what you stand on / bump into (covers draw and beams)
 static func features(b: Dictionary) -> Dictionary:
-	if b.has("_features"):
-		return b["_features"]
-	var out := _clear_of_apt(b, _features(b))
-	b["_features"] = out  # (the mesher, awnings and collision all ask)
-	return out
+	return _clear_of_apt(b, _features(b))
 
 
 static func _features(b: Dictionary) -> Dictionary:
@@ -699,7 +963,7 @@ static func _features(b: Dictionary) -> Dictionary:
 		var first := rng.randi() % 4
 		for i in n:
 			var k := (first + i * 2) % 4
-			_fire_escape(out, _face(t0, k), style, h0, iron, rng, base)
+			_fire_escape(out, _face(t0, k), style, float(b["seed"]), h0, iron, rng, base)
 	# Balconies on blocks of flats: stacks in front of every other window
 	# bay up the longest face (and its opposite if long), slab + railing,
 	# from the first floor over the shops to below the cornice.
@@ -732,19 +996,18 @@ static func _features(b: Dictionary) -> Dictionary:
 			var y1: float = float(t[5]) - cornice_h(b) * 0.5
 			for k in 4:
 				var f := _face(t, k)
-				var L: float = f[3]
-				var u0: float = f[4]
-				var m := ceili((u0 + 0.9) / 3.2)
-				while m * 3.2 - u0 < L - 0.9:
-					var a := m * 3.2 - u0
-					out["draw"].append([_fbox(f, a - 0.07, a + 0.07, 0.0, FIN_OUT, y0, y1), fin_col, f[2]])
-					m += 1
+				var grid := facade_bays(style, float(f[3]), float(b["seed"]))
+				for bay in range(1, int(grid.z), 3):
+					var a := grid.x + float(bay) * grid.y
+					var half_width := grid.y * 0.019
+					out["draw"].append([_fbox(f, a - half_width, a + half_width, 0.0, FIN_OUT, y0, y1), fin_col, f[2]])
 			out["col"].append(_aabb(t[0] - FIN_OUT, t[1] - FIN_OUT, t[2] + FIN_OUT, t[3] + FIN_OUT, y0, y1))
 	var tt: Array = b["tiers"][-1]
 	var ry := roof_y(b) - crown_h(b)  # (the tier's own roof)
 	var o := cornice_out(b)
-	# Chimney stacks near the corners of brick roofs.
-	if style in [CityLayout.Style.BRICK, CityLayout.Style.SANDSTONE] and float(tt[5]) < 60.0:
+	# Chimney stacks near the corners of brick roofs (skip pitched roofs which
+	# build their own slope-piercing chimney stacks).
+	if style in [CityLayout.Style.BRICK, CityLayout.Style.SANDSTONE] and float(tt[5]) < 60.0 and not _has_pitched_roof(b):
 		var stack := col.darkened(0.25)
 		for c in 4:
 			if rng.randf() > 0.45:
@@ -803,20 +1066,25 @@ static func _features(b: Dictionary) -> Dictionary:
 	# Facade depth follows the architectural family: paired slender bronze
 	# blades on office towers; stone piers on tall masonry. Shared collision
 	# and opening filtering keep apartments and climbing geometry aligned.
-	if h0 > 85.0:
+	if h0 > 85.0 and style in [CityLayout.Style.STONE, CityLayout.Style.BRICK, CityLayout.Style.SANDSTONE, CityLayout.Style.DECO]:
 		for tier: Array in b["tiers"]:
 			for k in 4:
 				var face := _face(tier, k)
-				var length: float = face[3]
-				var count := maxi(2, int(length / 7.0))
-				for i in range(1, count):
-					var a := length * float(i) / count
-					var depth := 0.34 if _glassy(b) else 0.22
-					var width := 0.18 if _glassy(b) else 0.42
-					var rib := _fbox(face, a - width, a + width, -0.08, depth,
+				var grid := facade_bays(style, float(face[3]), float(b["seed"]))
+				for i in range(2, int(grid.z), 3):
+					var a := grid.x + grid.y * i
+					var width := minf(0.25, grid.y * 0.09)
+					var rib := _fbox(face, a - width, a + width, -0.08, 0.22,
 						float(tier[4]) + 1.2, float(tier[5]) - 0.8)
-					out["draw"].append([rib, Color(0.32, 0.29, 0.23) if _glassy(b) else trim])
+					out["draw"].append([rib, trim])
 					out["col_human"].append(rib)
+	# Vertical rainwater downpipes & cornice hoppers on selected masonry corners.
+	if style in [CityLayout.Style.BRICK, CityLayout.Style.SANDSTONE, CityLayout.Style.STONE] \
+			and _on_ground(b, t0) and h0 >= 8.0 and h0 < 55.0:
+		var drng := RandomNumberGenerator.new()
+		drng.seed = int(float(b["seed"]) * 5233.0 * 1000.0) ^ 0x91e5
+		if drng.randf() < 0.65:
+			_downpipes(out, b, t0, base, h0, drng)
 	return out
 
 
@@ -827,7 +1095,7 @@ static func _features(b: Dictionary) -> Dictionary:
 ## (low planters inside the parapet, trees, a pergola) – all kept to the
 ## edges so the middle of the roof stays clear to land on.
 static func _roof_crowns(out: Dictionary, b: Dictionary, tt: Array, ry: float, style: int, trim: Color) -> void:
-	if crown_h(b) > 0.0 or b.has("apt"):
+	if crown_h(b) > 0.0 or (b.has("apt") and not b.has("street_use")):
 		return
 	var crng := RandomNumberGenerator.new()
 	crng.seed = int(float(b["seed"]) * 2753.0 * 1000.0) ^ 0xc70
@@ -902,10 +1170,9 @@ static func _roof_crowns(out: Dictionary, b: Dictionary, tt: Array, ry: float, s
 				pl = _aabb(xx, z0 + 1.5, xx + 1.0, z1 - 1.5, ry, ry + 0.34)
 			out["draw"].append([pl, trim])
 			out["col"].append(pl)
-			var top := pl
-			top.position.y = ry + 0.34
-			top.size.y = 0.3
-			out["draw"].append([top.grow(-0.08), leaf[crng.randi() % 3]])
+			var hedge := AABB(Vector3(pl.position.x + 0.08, ry + 0.34, pl.position.z + 0.08),
+				Vector3(maxf(0.1, pl.size.x - 0.16), 0.3, maxf(0.1, pl.size.z - 0.16)))
+			out["draw"].append([hedge, leaf[crng.randi() % 3]])
 			# A few small trees along it.
 			var n := 2 + crng.randi() % 3
 			for i in n:
@@ -941,17 +1208,15 @@ static func _raise_into(out: Dictionary, part: Dictionary, dy: float) -> void:
 		out["col"].append(AABB(bx.position + up, bx.size))
 
 
-const BALCONY_CELLS := {CityLayout.Style.BRICK: Vector2(3.2, 3.0), CityLayout.Style.MODERN: Vector2(2.6, 3.6),
-	CityLayout.Style.SANDSTONE: Vector2(3.6, 4.2)}
-
-
 static func _balconies(out: Dictionary, b: Dictionary, t0: Array, style: int, h0: float, base: float,
 		rng: RandomNumberGenerator) -> void:
-	var cell: Vector2 = BALCONY_CELLS[style]
+	var storey := facade_storey(style, float(b["seed"]))
 	var depth := 1.25 if style == CityLayout.Style.MODERN else 1.05
 	var slab_c := Color(0.68, 0.67, 0.64) if style != CityLayout.Style.BRICK else Color(0.6, 0.58, 0.55)
-	var rail_c := Color(0.32, 0.38, 0.42) if style == CityLayout.Style.MODERN else Color(0.14, 0.15, 0.16)
-	var first_floor := ceilf(5.0 / cell.y)
+	var modern := style == CityLayout.Style.MODERN
+	var rail_c := Color(0.24, 0.27, 0.30) if modern else Color(0.13, 0.14, 0.15)
+	var glass_c := Color(0.12, 0.18, 0.22)
+	var first_floor := ceili(5.0 / storey)
 	var top := h0 - cornice_h(b) - 1.4
 	var best := 0
 	for k in 4:
@@ -961,43 +1226,82 @@ static func _balconies(out: Dictionary, b: Dictionary, t0: Array, style: int, h0
 	if float(_face(t0, (best + 2) % 4)[3]) > 24.0 and rng.randf() < 0.6:
 		faces.append((best + 2) % 4)
 	var phase := rng.randi() % 2
-	var wb := cell.x * 0.86
 	for k in faces:
 		var f := _face(t0, k)
+		var grid := facade_bays(style, float(f[3]), float(b["seed"]))
+		var wb := grid.y * 0.77
+		for bay in range(phase, int(grid.z), 2):
+			var a := grid.x + (float(bay) + 0.5) * grid.y
+			var a0 := a - wb * 0.5
+			var a1 := a + wb * 0.5
+			for fl in range(first_floor, ceili(top / storey)):
+				var y := base + (float(fl) + 0.23) * storey - 0.10
+				if y + 1.05 > base + top:
+					break
+				# Balcony floor slab.
+				out["draw"].append([_fbox(f, a0, a1, 0.0, depth, y - 0.16, y), slab_c])
+				# Front corner posts (1.05 m waist height, thin 6 cm steel/iron).
+				out["draw"].append([_fbox(f, a0, a0 + 0.06, depth - 0.06, depth, y, y + 1.05), rail_c])
+				out["draw"].append([_fbox(f, a1 - 0.06, a1, depth - 0.06, depth, y, y + 1.05), rail_c])
+				# Continuous top handrail (front + side returns back to facade).
+				out["draw"].append([_fbox(f, a0, a1, depth - 0.06, depth, y + 0.99, y + 1.05), rail_c])
+				out["draw"].append([_fbox(f, a0, a0 + 0.05, 0.0, depth - 0.06, y + 0.99, y + 1.05), rail_c])
+				out["draw"].append([_fbox(f, a1 - 0.05, a1, 0.0, depth - 0.06, y + 0.99, y + 1.05), rail_c])
+				# Bottom kick-rail.
+				out["draw"].append([_fbox(f, a0 + 0.06, a1 - 0.06, depth - 0.05, depth - 0.01, y + 0.07, y + 0.12), rail_c])
+				if modern:
+					# Recessed dark-tinted balustrade glass panel (front + sides).
+					out["draw"].append([_fbox(f, a0 + 0.06, a1 - 0.06, depth - 0.05, depth - 0.02, y + 0.12, y + 0.96), glass_c, TRIM_BALCONY_GLASS])
+					out["draw"].append([_fbox(f, a0 + 0.01, a0 + 0.04, 0.04, depth - 0.06, y + 0.12, y + 0.96), glass_c, TRIM_BALCONY_GLASS])
+					out["draw"].append([_fbox(f, a1 - 0.04, a1 - 0.01, 0.04, depth - 0.06, y + 0.12, y + 0.96), glass_c, TRIM_BALCONY_GLASS])
+				else:
+					# Open vertical iron balusters + side return bars so light passes through.
+					var bars := maxi(3, int(wb / 0.48))
+					for bi in range(1, bars):
+						var bx := lerpf(a0 + 0.06, a1 - 0.06, float(bi) / float(bars))
+						out["draw"].append([_fbox(f, bx - 0.018, bx + 0.018, depth - 0.048, depth - 0.012, y + 0.12, y + 0.99), rail_c])
+					for sy: float in [0.38, 0.68]:
+						out["draw"].append([_fbox(f, a0 + 0.01, a0 + 0.045, 0.0, depth - 0.06, y + sy, y + sy + 0.035), rail_c])
+						out["draw"].append([_fbox(f, a1 - 0.045, a1 - 0.01, 0.0, depth - 0.06, y + sy, y + sy + 0.035), rail_c])
+				out["col_human"].append(_fbox(f, a0, a1, 0.0, depth, y - 0.16, y + 1.05))
+
+
+## Slim cast-iron rainwater downpipes with cornice hopper heads on masonry corners.
+static func _downpipes(out: Dictionary, b: Dictionary, t0: Array, base: float, h0: float,
+		rng: RandomNumberGenerator) -> void:
+	var y_top := float(t0[5]) - cornice_h(b) * 0.5
+	var y_bot := base + (PLINTH_H + 0.05 if _has_plinth(b, 0) else 0.15)
+	if y_top - y_bot < 4.0:
+		return
+	var pipe_c := Color(0.14, 0.15, 0.16)
+	var start_k := rng.randi() % 4
+	var count := 1 + int(rng.randf() < 0.45)
+	for i in count:
+		var f := _face(t0, (start_k + i * 2) % 4)
 		var L: float = f[3]
-		var u0: float = f[4]
-		var m := ceili(u0 / cell.x)
-		while m * cell.x - u0 < L:
-			var a := (m + 0.5) * cell.x - u0  # a window bay's centre on this face
-			if (m + phase) % 2 == 0 and a - wb * 0.5 > 1.2 and a + wb * 0.5 < L - 1.2:
-				var fl := first_floor
-				var y_first := -1.0
-				var y_last := -1.0
-				while fl * cell.y + 1.2 < top:
-					var y := base + fl * cell.y
-					out["draw"].append([_fbox(f, a - wb * 0.5, a + wb * 0.5, 0.0, depth, y - 0.16, y), slab_c])
-					out["draw"].append([_fbox(f, a - wb * 0.5, a + wb * 0.5, depth - 0.06, depth, y, y + 1.05), rail_c])
-					if y_first < 0.0:
-						y_first = y
-					y_last = y
-					fl += 1.0
-				if y_first > 0.0:
-					out["col_human"].append(_fbox(f, a - wb * 0.5, a + wb * 0.5, 0.0, depth, y_first - 0.16, y_last + 1.05))
-			m += 1
+		if L < 6.0:
+			continue
+		var along := 0.34 if (i % 2 == 0) else (L - 0.34)
+		var pipe := _fbox(f, along - 0.055, along + 0.055, 0.0, 0.11, y_bot, y_top)
+		if b.has("venue_void") and pipe.intersects(b["venue_void"]):
+			continue
+		out["draw"].append([pipe, pipe_c])
+		# Rainwater hopper box just below the cornice.
+		var hopper := _fbox(f, along - 0.14, along + 0.14, 0.0, 0.22, y_top - 0.34, y_top - 0.04)
+		out["draw"].append([hopper, pipe_c.lightened(0.06)])
 
-
-static func _fire_escape(out: Dictionary, f: Array, style: int, h: float, iron: Color,
+static func _fire_escape(out: Dictionary, f: Array, style: int, seed: float, h: float, iron: Color,
 		rng: RandomNumberGenerator, base := 0.0) -> void:
 	var L: float = f[3]
-	var u0: float = f[4]
 	if L < 12.0:
 		return
-	var col_w := 4.0 if style == CityLayout.Style.WAREHOUSE else 3.2
-	var floor_h := 4.4 if style == CityLayout.Style.WAREHOUSE else 3.0
-	var sill := 1.0 if style == CityLayout.Style.WAREHOUSE else 0.6
-	# Centred on a window-column boundary, so it spans two windows.
-	var c := roundf((u0 + rng.randf_range(4.0, L - 4.0)) / col_w) * col_w - u0
-	var hw := col_w + 0.2
+	var grid := facade_bays(style, L, seed)
+	var floor_h := facade_storey(style, seed)
+	var sill := 0.23 * floor_h - 0.10
+	# Centre the structure on a pier between two full window bays.
+	var bay := clampi(roundi((rng.randf_range(4.0, L - 4.0) - grid.x) / grid.y), 1, int(grid.z) - 1)
+	var c := grid.x + float(bay) * grid.y
+	var hw := grid.y - 0.18
 	if c - hw < 1.2 or c + hw > L - 1.2:
 		return
 	var d := ESCAPE_DEPTH
@@ -1077,9 +1381,9 @@ static func _portal(out: Dictionary, f: Array, style: int, col: Color, trim: Col
 	for pt in parts:
 		out["draw"].append(pt)
 		out["col"].append(pt[0])
-	# Brass lamps either side of the door.
+	# Emissive brass lanterns either side of the door (glow warm at night).
 	for e in [c - 2.6 - pw * 0.5, c + 2.6 + pw * 0.5]:
-		out["draw"].append([_fbox(f, e - 0.14, e + 0.14, 0.55, 0.85, 3.0, 3.5), Color(0.95, 0.78, 0.4)])
+		out["draw"].append([_fbox(f, e - 0.14, e + 0.14, 0.55, 0.85, 3.0, 3.5), Color(0.95, 0.78, 0.4), TRIM_PORTAL_LAMP])
 		out["col"].append(_fbox(f, e - 0.14, e + 0.14, 0.55, 0.85, 3.0, 3.5))
 
 
@@ -1121,23 +1425,259 @@ func _parapet(x0: float, z0: float, x1: float, z1: float, y: float, col: Color) 
 	var t := PARAPET_T
 	var y1 := y + PARAPET
 	walls(x0, z0, x1, z1, y, y1, col, KIND_TRIM, 0, 0)
+	var in_start := colors.size()
 	_inner_walls(Rect2(x0 + t, z0 + t, x1 - x0 - t * 2.0, z1 - z0 - t * 2.0), y, y1, col.darkened(0.15), KIND_TRIM)
+	_bake_quad_bottom_ao(in_start, 0.80)
 	top(x0, z0, x1, z0 + t, y1, col, KIND_TRIM, 0, 0)
 	top(x0, z1 - t, x1, z1, y1, col, KIND_TRIM, 0, 0)
 	top(x0, z0 + t, x0 + t, z1 - t, y1, col, KIND_TRIM, 0, 0)
 	top(x1 - t, z0 + t, x1, z1 - t, y1, col, KIND_TRIM, 0, 0)
 
 
+## Eligible low-rise residential buildings in Georgian/Old Town & Westbank get
+## pitched / hipped / mansard roofs with slate or terracotta tones and chimney
+## stacks. Carefully excludes apartments, rooftop props/billboards/huts, shaped
+## towers, Skyport buildings and anything tall enough for roof mantling tests.
+static func _has_pitched_roof(b: Dictionary) -> bool:
+	if b["kind"] != "normal" or b.has("shape") or b.has("apt") \
+			or b.get("roof_blocked", false) or b.has("venue_void"):
+		return false
+	var tiers: Array = b["tiers"]
+	if tiers.size() != 1:
+		return false
+	var style := int(b["style"])
+	if style not in [CityLayout.Style.BRICK, CityLayout.Style.SANDSTONE, CityLayout.Style.STONE]:
+		return false
+	var t: Array = tiers[0]
+	var h0 := float(t[5]) - base_of(b)
+	if h0 < 7.0 or h0 > 24.0:
+		return false
+	var w := float(t[2]) - float(t[0])
+	var d := float(t[3]) - float(t[1])
+	var mn := minf(w, d)
+	var mx := maxf(w, d)
+	if mn < 7.5 or mn > 16.5 or mx > 34.0:
+		return false
+	var cen: Vector3 = CityLayout.bxf(b) * Vector3((float(t[0]) + float(t[2])) * 0.5, 0.0, (float(t[1]) + float(t[3])) * 0.5)
+	# Exclude Skyport Island local coordinates (x > 1200).
+	if cen.x > 1150.0:
+		return false
+	var old_town := cen.x > 740.0 or cen.z < -500.0 or cen.z > 480.0
+	var westbank := cen.x < 30.0
+	if not (old_town or westbank):
+		return false
+	var seed := float(b["seed"])
+	return fposmod(seed * 37.91 + 0.17, 1.0) < 0.62
+
+
+## Pitched, hipped, or mansard roof with slate/terracotta tones, eaves AO,
+## ridge cap and subtle chimney stacks.
+func _pitched_roof(b: Dictionary, t: Array, ry: float, overhang: float, wall_col: Color,
+		trim: Color, detailed: bool, collision_only := false) -> PackedVector3Array:
+	var seed := float(b["seed"])
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(seed * 8831.0 * 1000.0) ^ 0x400f
+	var x0 := float(t[0]) - overhang
+	var z0 := float(t[1]) - overhang
+	var x1 := float(t[2]) + overhang
+	var z1 := float(t[3]) + overhang
+	var w := x1 - x0
+	var d := z1 - z0
+	var cx := (x0 + x1) * 0.5
+	var cz := (z0 + z1) * 0.5
+	var roof_c: Color = PITCHED_COLORS[rng.randi() % PITCHED_COLORS.size()]
+	var eave_c := roof_c.darkened(0.16)   # baked vertex contact AO at eaves
+	var ridge_c := roof_c.lightened(0.06)
+	var kind_roll := rng.randf()
+	var along_x := w >= d
+	var span := d if along_x else w
+	var run := w if along_x else d
+	var peak_h := clampf(span * rng.randf_range(0.22, 0.30), 2.0, 4.2)
+	var p00 := Vector3(x0, ry, z0)
+	var p10 := Vector3(x1, ry, z0)
+	var p11 := Vector3(x1, ry, z1)
+	var p01 := Vector3(x0, ry, z1)
+	var ridge_a: Vector3
+	var ridge_b: Vector3
+	var crown := PackedVector3Array()
+	if kind_roll < 0.30 and span > 10.0:
+		# Mansard roof: steep slate skirt sloping inward to a flat upper deck.
+		var mh := clampf(rng.randf_range(2.0, 2.7), 1.9, 2.8)
+		var inset := clampf(span * 0.14, 1.2, 2.2)
+		var q00 := Vector3(x0 + inset, ry + mh, z0 + inset)
+		var q10 := Vector3(x1 - inset, ry + mh, z0 + inset)
+		var q11 := Vector3(x1 - inset, ry + mh, z1 - inset)
+		var q01 := Vector3(x0 + inset, ry + mh, z1 - inset)
+		crown.append_array([q00, q10, q11, q01])
+		_roof_quad(p00, p10, q10, q00, eave_c, ridge_c, seed)
+		_roof_quad(p10, p11, q11, q10, eave_c, ridge_c, seed)
+		_roof_quad(p11, p01, q01, q11, eave_c, ridge_c, seed)
+		_roof_quad(p01, p00, q00, q01, eave_c, ridge_c, seed)
+		roof_top(x0 + inset, z0 + inset, x1 - inset, z1 - inset, ry + mh, roof_c.darkened(0.10), seed)
+		if detailed:
+			# Thin coping lip at top of mansard apron.
+			var c_col := trim.darkened(0.08)
+			beam(q00, q10, 0.16, 0.14, c_col)
+			beam(q10, q11, 0.16, 0.14, c_col)
+			beam(q11, q01, 0.16, 0.14, c_col)
+			beam(q01, q00, 0.16, 0.14, c_col)
+		ridge_a = Vector3(lerpf(x0 + inset, x1 - inset, 0.3), ry + mh, lerpf(z0 + inset, z1 - inset, 0.3))
+		ridge_b = Vector3(lerpf(x0 + inset, x1 - inset, 0.7), ry + mh, lerpf(z0 + inset, z1 - inset, 0.7))
+	elif kind_roll < 0.72:
+		# Hipped roof: four sloped faces meeting along a central ridge.
+		var hip := minf(span * 0.45, run * 0.38)
+		if along_x:
+			ridge_a = Vector3(x0 + hip, ry + peak_h, cz)
+			ridge_b = Vector3(x1 - hip, ry + peak_h, cz)
+			_roof_quad(p00, p10, ridge_b, ridge_a, eave_c, ridge_c, seed)
+			_roof_quad(p11, p01, ridge_a, ridge_b, eave_c, ridge_c, seed)
+			_roof_tri(p01, p00, ridge_a, eave_c, eave_c, ridge_c, seed)
+			_roof_tri(p10, p11, ridge_b, eave_c, eave_c, ridge_c, seed)
+		else:
+			ridge_a = Vector3(cx, ry + peak_h, z0 + hip)
+			ridge_b = Vector3(cx, ry + peak_h, z1 - hip)
+			_roof_quad(p10, p11, ridge_b, ridge_a, eave_c, ridge_c, seed)
+			_roof_quad(p01, p00, ridge_a, ridge_b, eave_c, ridge_c, seed)
+			_roof_tri(p00, p10, ridge_a, eave_c, eave_c, ridge_c, seed)
+			_roof_tri(p11, p01, ridge_b, eave_c, eave_c, ridge_c, seed)
+		if detailed:
+			beam(ridge_a, ridge_b, 0.22, 0.16, roof_c.darkened(0.22))
+	else:
+		# Gabled roof: two main slopes + masonry gable end triangles (explicit outward normals).
+		var gable_c := wall_col.darkened(0.06)
+		if along_x:
+			ridge_a = Vector3(x0, ry + peak_h, cz)
+			ridge_b = Vector3(x1, ry + peak_h, cz)
+			_roof_quad(p00, p10, ridge_b, ridge_a, eave_c, ridge_c, seed)
+			_roof_quad(p11, p01, ridge_a, ridge_b, eave_c, ridge_c, seed)
+			_tri(p00, p01, ridge_a, Vector3.LEFT, gable_c)
+			_tri(p11, p10, ridge_b, Vector3.RIGHT, gable_c)
+		else:
+			ridge_a = Vector3(cx, ry + peak_h, z0)
+			ridge_b = Vector3(cx, ry + peak_h, z1)
+			_roof_quad(p10, p11, ridge_b, ridge_a, eave_c, ridge_c, seed)
+			_roof_quad(p01, p00, ridge_a, ridge_b, eave_c, ridge_c, seed)
+			_tri(p10, p00, ridge_a, Vector3.FORWARD, gable_c)
+			_tri(p01, p11, ridge_b, Vector3.BACK, gable_c)
+		if detailed:
+			beam(ridge_a, ridge_b, 0.22, 0.16, roof_c.darkened(0.22))
+	if collision_only:
+		var hull := PackedVector3Array([p00, p10, p11, p01])
+		if crown.is_empty():
+			hull.append_array([ridge_a, ridge_b])
+		else:
+			hull.append_array(crown)
+		return hull
+	if detailed:
+		# 1-2 brick/stone chimney stacks with cap and terracotta chimney pots.
+		var stack_c := wall_col.darkened(0.24)
+		var pot_c := Color(0.62, 0.34, 0.22)
+		var n_ch := 1 + int(run > 16.0 and rng.randf() < 0.65)
+		for ci in n_ch:
+			var frac := 0.28 if (n_ch == 1 and rng.randf() < 0.5) else (0.24 if ci == 0 else 0.76)
+			var base_p := ridge_a.lerp(ridge_b, frac)
+			var side_off := (Vector3(0.0, 0.0, 1.0) if along_x else Vector3(1.0, 0.0, 0.0)) * (0.9 if (ci % 2 == 0) else -0.9)
+			var cp := base_p + side_off
+			var ch_top := base_p.y + rng.randf_range(0.75, 1.35)
+			solid(cp.x - 0.44, cp.z - 0.36, cp.x + 0.44, cp.z + 0.36, ry + 0.2, ch_top, stack_c)
+			solid(cp.x - 0.52, cp.z - 0.44, cp.x + 0.52, cp.z + 0.44, ch_top, ch_top + 0.14, trim.darkened(0.08))
+			for px: float in [-0.22, 0.22]:
+				solid(cp.x + px - 0.08, cp.z - 0.08, cp.x + px + 0.08, cp.z + 0.08, ch_top + 0.14, ch_top + 0.42, pot_c)
+
+	return PackedVector3Array()
+
+func _roof_quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, col_bot: Color, col_top: Color,
+		seed: float, kind := KIND_ROOF) -> void:
+	var n := (b - a).cross(d - a)
+	if n.y < 0.0:
+		n = -n
+	n = n.normalized()
+	var qa := a
+	var qb := b
+	var qc := c
+	var qd := d
+	var ca := col_bot
+	var cb := col_bot
+	var cc := col_top
+	var cd := col_top
+	if (qb - qa).cross(qc - qa).dot(n) > 0.0:
+		var tv := qb; qb = qd; qd = tv
+		var tc := cb; cb = cd; cd = tc
+	var u_ab := a.distance_to(b)
+	var u_ad := a.distance_to(d)
+	var start := colors.size()
+	quad(qa, qb, qc, qd, n, Vector2(0.0, 0.0), Vector2(u_ab, 0.0), Vector2(u_ab, u_ad), Vector2(0.0, u_ad),
+		ca, kind, 0.0, seed)
+	var cols := [ca, cb, cc, cd]
+	for k in 4:
+		var ck: Color = cols[k]
+		colors[start + k] = Color(ck.r, ck.g, ck.b, kind / 8.0)
+
+
+func _roof_tri(a: Vector3, b: Vector3, c: Vector3, ca: Color, cb: Color, cc: Color,
+		seed: float, kind := KIND_ROOF) -> void:
+	var n := (b - a).cross(c - a)
+	if n.y < 0.0:
+		n = -n
+	if n.length_squared() < 1e-6:
+		return
+	n = n.normalized()
+	var qa := a
+	var qb := b
+	var qc := c
+	var c0 := ca
+	var c1 := cb
+	var c2 := cc
+	if _xf_on:
+		qa = xf * qa
+		qb = xf * qb
+		qc = xf * qc
+		n = xf.basis * n
+	if (qb - qa).cross(qc - qa).dot(n) > 0.0:
+		var tv := qb; qb = qc; qc = tv
+		var tc := c1; c1 = c2; c2 = tc
+	var i := verts.size()
+	verts.append_array([qa, qb, qc])
+	normals.append_array([n, n, n])
+	colors.append_array([
+		Color(c0.r, c0.g, c0.b, kind / 8.0),
+		Color(c1.r, c1.g, c1.b, kind / 8.0),
+		Color(c2.r, c2.g, c2.b, kind / 8.0),
+	])
+	uvs.append_array([Vector2(a.x, a.z), Vector2(b.x, b.z), Vector2(c.x, c.z)])
+	var s2 := Vector2(0.0, seed)
+	uv2s.append_array([s2, s2, s2])
+	indices.append_array([i, i + 1, i + 2])
+
+
 ## Projecting stone courses every few floors (relief the shader can't fake).
 func _ledges(x0: float, z0: float, x1: float, z1: float, y0: float, y1: float, col: Color, style: float,
 		seed: float, base := 0.0) -> void:
-	var y := base + (floorf((y0 - base) / LEDGE_EVERY) + 1.0) * LEDGE_EVERY
+	var repeat_height := 4.0 * facade_storey(int(style), seed)
+	var y := base + (floorf((y0 - base) / repeat_height) + 1.0) * repeat_height
 	while y < y1 - 4.0:
 		var o := LEDGE_OUT
 		walls(x0 - o, z0 - o, x1 + o, z1 + o, y, y + 0.32, col, KIND_TRIM, style, seed)
 		bottom(x0 - o, z0 - o, x1 + o, z1 + o, y, col.darkened(0.25), KIND_TRIM, style, seed)
 		top(x0 - o, z0 - o, x1 + o, z1 + o, y + 0.32, col.lightened(0.1), KIND_TRIM, style, seed)
-		y += LEDGE_EVERY
+		y += repeat_height
+
+
+## An apartment tower (a home with a lift core from the street): its
+## ground floor is residential – an entrance lobby, not shops (2026-11-27:
+## the homes used to read as converted shopfronts).
+static func residential_tower(b: Dictionary) -> bool:
+	var apt: Dictionary = b.get("apt", {})
+	return apt.has("core") and not apt.get("ground", false)
+
+
+## Does the building shader draw shopfronts along this building's ground
+## floor? (Same test as building.gdshader, on the seed as the faces carry it.)
+static func ground_shops(b: Dictionary) -> bool:
+	if residential_tower(b):
+		return false
+	var q := floorf(fposmod(float(b["seed"]), 1.0) * 256.0) / 256.0
+	return fposmod(q * 5.37 + 0.21, 1.0) < 0.5
 
 
 ## Shop awnings along the ground floor of masonry buildings, in runs with
@@ -1145,62 +1685,98 @@ func _ledges(x0: float, z0: float, x1: float, z1: float, y0: float, y1: float, c
 ## Solid: collision_boxes() makes a slab of each, so you can land on them.
 static func awning_runs(b: Dictionary) -> Array:
 	var out_runs: Array = []
-	if b.has("shape") or not _has_plinth(b, 0) or not _parapeted(b) or int(b["style"]) not in [CityLayout.Style.BRICK,
+	if not ground_shops(b) or b.has("shape") or not _has_plinth(b, 0) or not _parapeted(b) or int(b["style"]) not in [CityLayout.Style.BRICK,
 			CityLayout.Style.STONE, CityLayout.Style.SANDSTONE, CityLayout.Style.DECO]:
 		return out_runs
 	var t: Array = b["tiers"][0]
-	var x0: float = t[0]
-	var z0: float = t[1]
-	var x1: float = t[2]
-	var z1: float = t[3]
-	var avoid: Array = []  # entrance portals take the ground floor where they stand
+	var y := base_of(b) + AWNING_Y
+	var avoid: Array[AABB] = []  # portals and projecting architectural details
 	for bx: AABB in features(b)["col"]:
-		if bx.position.y < base_of(b) + AWNING_Y + 1.0:
+		if bx.position.y < y + 2.0:
 			avoid.append(bx.grow(0.6))
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int(float(b["seed"]) * 1000003.0) ^ 0xa3
-	var out := AWNING_OUT
-	var y := base_of(b) + AWNING_Y
+	# Match the facade shader's six-metre shop bays. Skip partial bays
+	# at corners so canopies never end across a pilaster or turn a corner.
 	for side in 4:
-		var along_x := side % 2 == 0
-		var a := x0 if along_x else z0
-		var bb := x1 if along_x else z1
-		var d := a + 1.5
-		while d + 4.0 < bb - 1.5:
-			var w := rng.randf_range(3.5, 6.0)
-			if rng.randf() < 0.55 and d + w < bb - 1.5:
-				var col: Color = AWNING_COLORS[rng.randi() % AWNING_COLORS.size()]
-				var e := d + w
-				var span: AABB
-				match side:
-					0, 2: span = _aabb(d, (z0 if side == 0 else z1) - out, e, (z0 if side == 0 else z1) + out, y - 0.75, y + 0.75)
-					_: span = _aabb((x1 if side == 1 else x0) - out, d, (x1 if side == 1 else x0) + out, e, y - 0.75, y + 0.75)
-				if avoid.any(func(a2: AABB) -> bool: return a2.intersects(span)):
-					d += w + rng.randf_range(0.6, 2.5)
-					continue
-				match side:
-					0: out_runs.append([Vector3(d, y, z0), Vector3(e, y, z0), Vector3.FORWARD * out, col])
-					1: out_runs.append([Vector3(x1, y, d), Vector3(x1, y, e), Vector3.RIGHT * out, col])
-					2: out_runs.append([Vector3(e, y, z1), Vector3(d, y, z1), Vector3.BACK * out, col])
-					3: out_runs.append([Vector3(x0, y, e), Vector3(x0, y, d), Vector3.LEFT * out, col])
-			d += w + rng.randf_range(0.6, 2.5)
+		var face := _face(t, side)
+		var length: float = face[3]
+		var origin: float = face[4]
+		var first := ceili(origin / 6.0)
+		var last := floori((origin + length) / 6.0)
+		for bay in range(first, last):
+			var centre := bay * 6.0 + 3.0 - origin
+			if rng.randf() >= 0.43:
+				continue
+			var half_width := rng.randf_range(2.15, 2.52)
+			var span := _fbox(face, centre - half_width, centre + half_width, 0.0, AWNING_OUT, y - 0.38, y + 0.18)
+			if avoid.any(func(obstacle: AABB) -> bool: return obstacle.intersects(span)):
+				continue
+			var col: Color = AWNING_COLORS[rng.randi_range(0, AWNING_COLORS.size() - 1)]
+			# A carved showroom owns this void. The adjoining shell can still
+			# have a street canopy when it faces away from the room.
+			if b.has("venue_void") and span.intersects(b["venue_void"]):
+				continue
+			out_runs.append([
+				_fpt(face, centre + half_width, 0.0, y),
+				_fpt(face, centre - half_width, 0.0, y),
+				(face[2] as Vector3) * AWNING_OUT,
+				col,
+			])
 	return out_runs
 
 
 ## One awning from wall points a→b (a on the left looking out), sticking out
-## by `out`: canopy top and underside, a front valance. 6 triangles.
+## by `out`: sloped canopy top, shaded underside contact AO, front valance with
+## fascia trim hem, and closed side gussets (stays within ay - 0.38 .. ay + 0.18).
 func _awning(a: Vector3, b: Vector3, out: Vector3, col: Color, drop: Color) -> void:
 	var n := out.normalized()
-	var up := Vector3.UP * 0.18
+	var up_wall := Vector3.UP * 0.18
+	var up_front := Vector3.UP * 0.02
+	var down_hem := Vector3.DOWN * 0.38
+	var down_trim := Vector3.DOWN * 0.31
 	var fa := a + out
 	var fb := b + out
-	# (Clockwise from the visible side, like top(): a → fa → fb → b from above.)
-	quad(a + up, fa + up, fb + up, b + up, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO,
-		col, KIND_TRIM, 0, 0)
-	quad(a, b, fb, fa, Vector3.DOWN, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO,
-		col.darkened(0.3), KIND_TRIM, 0, 0)
-	quad(fa + up, fa + Vector3.DOWN * 0.38, fb + Vector3.DOWN * 0.38, fb + up, n, Vector2.ZERO, Vector2.ZERO,
-		Vector2.ZERO, Vector2.ZERO, drop, KIND_TRIM, 0, 0)
+	var slope_n := (Vector3.UP * out.length() + n * 0.16).normalized()
+	# Sloped canopy top (clockwise from above: a -> fa -> fb -> b).
+	quad(a + up_wall, fa + up_front, fb + up_front, b + up_wall, slope_n,
+		Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, col, KIND_TRIM, 0, 0)
+	# Deep contact-AO shaded underside.
+	quad(a, b, fb + Vector3.DOWN * 0.02, fa + Vector3.DOWN * 0.02, Vector3.DOWN,
+		Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, col.darkened(0.38), KIND_TRIM, 0, 0)
+	# Front valance + contrast fascia trim band along the bottom hem.
+	quad(fa + up_front, fa + down_trim, fb + down_trim, fb + up_front, n,
+		Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, drop, KIND_TRIM, 0, 0)
+	var hem_c := col.lightened(0.26) if col.get_luminance() < 0.45 else drop.darkened(0.30)
+	quad(fa + down_trim, fa + down_hem, fb + down_hem, fb + down_trim, n,
+		Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, hem_c, KIND_TRIM, 0, 0)
+	# Side gussets closing both ends (a side and b side, explicit outward normals).
+	var side_dir := (a - b).normalized()
+	var gusset_c := drop.darkened(0.14)
+	var ga0 := a + up_wall
+	var ga1 := fa + up_front
+	var ga2 := fa + down_hem
+	var ga3 := a
+	for tri_v in [[ga0, ga1, ga2], [ga0, ga2, ga3]]:
+		var p0: Vector3 = tri_v[0]
+		var p1: Vector3 = tri_v[1]
+		var p2: Vector3 = tri_v[2]
+		if (p1 - p0).cross(p2 - p0).dot(side_dir) > 0.0:
+			var tv := p1; p1 = p2; p2 = tv
+		_tri(p0, p1, p2, side_dir, gusset_c)
+	# Opposite side gusset (normal pointing along -side_dir).
+	var gb0 := b + up_wall
+	var gb1 := fb + up_front
+	var gb2 := fb + down_hem
+	var gb3 := b
+	for tri_v in [[gb0, gb2, gb1], [gb0, gb3, gb2]]:
+		var p0: Vector3 = tri_v[0]
+		var p1: Vector3 = tri_v[1]
+		var p2: Vector3 = tri_v[2]
+		var gn := -side_dir
+		if (p1 - p0).cross(p2 - p0).dot(gn) > 0.0:
+			var tv := p1; p1 = p2; p2 = tv
+		_tri(p0, p1, p2, gn, gusset_c)
 
 
 static func tiers_top(b: Dictionary) -> float:
@@ -1332,6 +1908,32 @@ func _kit(s: Dictionary, detailed: bool) -> void:
 			beam(v[0], v[1], v[2], v[3], v[4], KIND_TRIM, true)
 	for v in s["prisms"]:
 		prism(v[0], v[1], v[2], v[3])
+	for v in s.get("deck_sections", []):
+		_deck_section(v[0], v[1], v[2], v[3], v[4], v[5], v[6])
+
+
+## UVs follow the carriageway on both banks and through bends. Paint and
+## tarmac share the same triangles, including where the landing cambers.
+func _bridge_road(a: Vector3, b: Vector3, c: Vector3, d: Vector3, n: Vector3, col: Color, along: Vector2) -> void:
+	quad(a, b, c, d, n, Vector2(along.x, -10), Vector2(along.x, 10),
+		Vector2(along.y, 10), Vector2(along.y, -10), col, KIND_BRIDGE_ROAD, 0, CityLayout.APPROACH_END)
+
+
+func _deck_section(a: Vector3, b: Vector3, c: Vector3, d: Vector3, depth: float, col: Color, along: Vector2) -> void:
+	var n := (c - a).cross(b - a).normalized()
+	if n.y < 0.0:
+		_deck_section(b, a, d, c, depth, col, along)
+		return
+	var drop := Vector3.DOWN * depth
+	_bridge_road(a, b, c, d, n, col, along)
+	quad(d + drop, c + drop, b + drop, a + drop, -n, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO,
+		Color(0.39, 0.39, 0.38), KIND_TRIM, 0.0, 0.0)
+	for edge: Array in [[a, d], [c, b]]:
+		var p: Vector3 = edge[0]
+		var q: Vector3 = edge[1]
+		var normal := drop.cross(q - p).normalized()
+		quad(p, q, q + drop, p + drop, normal, Vector2(p.x + p.z, p.y), Vector2(q.x + q.z, q.y),
+			Vector2(q.x + q.z, q.y - depth), Vector2(p.x + p.z, p.y - depth), Color(0.43, 0.43, 0.41), KIND_TRIM, 0.0, 0.0)
 
 
 ## Vertical prism over a convex polygon given counter-clockwise or clockwise
@@ -1464,32 +2066,19 @@ func _bridge(s: Dictionary, detailed: bool) -> void:
 	var ytop: float = s["top"]
 	var xe: float = s["x_east"]
 	var xw: float = s["x_west"]
-	# The roadway runs on over the west anchorage to the approach viaduct
-	# (CityLayout._bridge's deck collision starts here too); it used to be
-	# drawn only from xw, leaving a 16 m see-through patch over the stone.
-	var xr := xw - 16.5
 	# Deck: road surface, red side girders, railings.
-	top(xr, zc - 10.0, xe, zc + 10.0, deck, Color(0.23, 0.24, 0.26), KIND_TRIM, 0, 0)
-	bottom(xr, zc - 10.0, xe, zc + 10.0, deck - 2.0, BRIDGE_RED.darkened(0.4), KIND_TRIM, 0, 0)
+	_bridge_road(Vector3(xw, deck, zc + 10.0), Vector3(xw, deck, zc - 10.0), Vector3(xe, deck, zc - 10.0),
+		Vector3(xe, deck, zc + 10.0), Vector3.UP, Color(0.23, 0.24, 0.26), Vector2(xw, xe))
+	bottom(xw, zc - 10.0, xe, zc + 10.0, deck - 2.0, BRIDGE_RED.darkened(0.4), KIND_TRIM, 0, 0)
 	for sz: float in [-1.0, 1.0]:
 		var z0 := zc + sz * 10.0
-		solid(xr, minf(z0, z0 - sz * 1.2), xe, maxf(z0, z0 - sz * 1.2), deck - 2.4, deck + 0.4, BRIDGE_RED)
+		solid(xw, minf(z0, z0 - sz * 1.2), xe, maxf(z0, z0 - sz * 1.2), deck - 2.4, deck + 0.4, BRIDGE_RED)
 		if detailed:
-			beam(Vector3(xr, deck + 1.2, z0 - sz * 0.4), Vector3(xe, deck + 1.2, z0 - sz * 0.4), 0.12, 0.12, STEEL)
+			beam(Vector3(xw, deck + 1.2, z0 - sz * 0.4), Vector3(xe, deck + 1.2, z0 - sz * 0.4), 0.12, 0.12, STEEL)
 	if detailed:
-		# Road: a double yellow centre line, lane dashes, edge lines; raised
-		# walkways along both sides.
-		for zz: float in [-0.25, 0.25]:
-			top(xr, zc + zz - 0.08, xe, zc + zz + 0.08, deck + 0.02, Color(0.92, 0.78, 0.25), KIND_TRIM, 0, 0)
 		for sz: float in [-1.0, 1.0]:
-			top(xr, zc + sz * 7.5 - 0.08, xe, zc + sz * 7.5 + 0.08, deck + 0.02, Color(0.9, 0.9, 0.86), KIND_TRIM, 0, 0)
-			var x := xr
-			while x < xe:
-				top(x, zc + sz * 3.8 - 0.07, x + 3.0, zc + sz * 3.8 + 0.07, deck + 0.02, Color(0.9, 0.9, 0.86), KIND_TRIM,
-					0, 0)
-				x += 9.0
 			var w0 := zc + sz * 8.0
-			solid(xr, minf(w0, w0 + sz * 1.6), xe, maxf(w0, w0 + sz * 1.6), deck, deck + 0.22, Color(0.55, 0.54, 0.52))
+			solid(xw, minf(w0, w0 + sz * 1.6), xe, maxf(w0, w0 + sz * 1.6), deck, deck + 0.22, Color(0.55, 0.54, 0.52))
 		# Stiffening truss under the deck edges: Warren diagonals between a
 		# top and bottom chord, the classic suspension-bridge look.
 		for sz: float in [-1.0, 1.0]:
@@ -1571,7 +2160,7 @@ const KERB_STEP := 4.0     # m: kerb / wall pieces follow the ground in steps th
 ##     on a terrace), cut to the chunk, with kerbs / retaining walls round it;
 ##   * dock basins' quay walls, the sea walls and the shore apron.
 func add_ground(layout: CityLayout, chunk_rect: Rect2) -> void:
-	var asphalt := Color(0.235, 0.24, 0.255)
+	var asphalt := Color(0.2, 0.21, 0.23)
 	var pave := Color(0.58, 0.57, 0.55)
 	var kerb := Color(0.7, 0.69, 0.66)
 	var grass := Color(0.32, 0.45, 0.24)
@@ -1630,36 +2219,129 @@ func add_ground(layout: CityLayout, chunk_rect: Rect2) -> void:
 				_inner_walls(w2, -3.0, level + 0.01, Color(0.4, 0.33, 0.28))
 	_coast(layout, chunk_rect)
 	_shore(layout, chunk_rect)
-	# The strait's quay wall (west promenade edge).
-	var I := layout.island
-	if chunk_rect.position.x <= CityLayout.RIVER_EDGE and chunk_rect.end.x > CityLayout.RIVER_EDGE:
-		var z0 := maxf(chunk_rect.position.y, I.position.y)
-		var z1 := minf(chunk_rect.end.y, I.end.y)
-		if z1 > z0:
-			var x := CityLayout.RIVER_EDGE
-			quad(Vector3(x, 0.0, z0), Vector3(x, 0.0, z1), Vector3(x, -4.0, z1), Vector3(x, -4.0, z0), Vector3.LEFT,
-				Vector2(z0, 0), Vector2(z1, 0), Vector2(z1, -4), Vector2(z0, -4), Color(0.45, 0.4, 0.34), KIND_WALL, 5, 0.3)
-			solid(x, z0, x + 0.6, z1, 0.0, 1.1, Color(0.3, 0.32, 0.33))
-	# Westbank's strait quay wall (its east edge), the island's mirror image.
-	if layout.is_mainland and chunk_rect.position.x < CityLayout.FAR_SHORE and chunk_rect.end.x >= CityLayout.FAR_SHORE:
-		var qz := strait_quay_z(layout.coast)
-		var z0 := maxf(chunk_rect.position.y, qz.x)
-		var z1 := minf(chunk_rect.end.y, qz.y)
-		if z1 > z0:
-			var x := CityLayout.FAR_SHORE
-			_vface(Vector3(x, 0.0, z0), Vector3(x, 0.0, z1), Vector3(x, -4.0, z1), Vector3(x, -4.0, z0), Vector3.RIGHT,
-				Color(0.45, 0.4, 0.34), KIND_WALL)
-			solid(x - 0.6, z0, x, z1, 0.0, 1.1, Color(0.3, 0.32, 0.33))
+	# The retaining face continues under promenade openings and park joins.
+	# Railing gaps only cut the coping and balustrade above the pavement.
+	var x := CityLayout.FAR_SHORE if layout.is_mainland else CityLayout.RIVER_EDGE
+	var outward := Vector3.RIGHT if layout.is_mainland else Vector3.LEFT
+	for i in layout.coast.size():
+		var a: Vector2 = layout.coast[i]
+		var b: Vector2 = layout.coast[(i + 1) % layout.coast.size()]
+		if absf(a.x - x) > 0.01 or absf(b.x - x) > 0.01:
+			continue
+		var landward_x := x - outward.x * 0.006
+		if not (chunk_rect.position.x <= landward_x and chunk_rect.end.x > landward_x):
+			continue
+		var start := maxf(minf(a.y, b.y), chunk_rect.position.y)
+		var finish := minf(maxf(a.y, b.y), chunk_rect.end.y)
+		if finish <= start:
+			continue
+		var points := T.splits(start, finish, T.zs, KERB_STEP)
+		for j in points.size() - 1:
+			var p := Vector2(x, points[j])
+			var q := Vector2(x, points[j + 1])
+			var yp := T.road_y(p.x, p.y) + CityTerrain.KERB
+			var yq := T.road_y(q.x, q.y) + CityTerrain.KERB
+			_vface(Vector3(p.x, yp, p.y), Vector3(q.x, yq, q.y),
+				Vector3(q.x, SEA_WALL_LOW, q.y), Vector3(p.x, SEA_WALL_LOW, p.y),
+				outward, Color(0.45, 0.40, 0.34), KIND_WALL)
+	if not layout.is_mainland and chunk_rect.position.x <= x and chunk_rect.end.x > x:
+		var island := layout.island
+		for span: Vector2 in strait_quay_spans(maxf(chunk_rect.position.y, island.position.y), minf(chunk_rect.end.y, island.end.y)):
+			var z0 := span.x
+			var z1 := span.y
+			solid(x, z0, x + 0.6, z1, 0.0, RAIL_PLINTH, Color(0.36, 0.38, 0.39))
+			_iron_bar(Vector3(x + 0.3, RAIL_H - 0.03, z0), Vector3(x + 0.3, RAIL_H - 0.03, z1), Vector3.LEFT, 0.07, 0.06)
+			_iron_bar(Vector3(x + 0.3, RAIL_PLINTH + 0.3, z0), Vector3(x + 0.3, RAIL_PLINTH + 0.3, z1), Vector3.LEFT, 0.035, 0.035)
+			var pz := ceilf(z0 / 2.0) * 2.0
+			while pz < z1:
+				_iron_post(Vector3(x + 0.3, RAIL_PLINTH, pz), RAIL_H - RAIL_PLINTH - 0.03, Vector3.LEFT)
+				pz += 2.0
+			_iron_post(Vector3(x + 0.3, RAIL_PLINTH, z1 - 0.05), RAIL_H - RAIL_PLINTH - 0.03, Vector3.LEFT)
+
+
+## The strait quay's walled stretches between z0 and z1 (RIVER_EDGE): the
+## whole run less every opening (landform joins and rail gaps) crossing it.
+static func strait_quay_spans(z0: float, z1: float) -> Array:
+	var spans: Array = []
+	if z1 <= z0:
+		return spans
+	var cuts: Array = []
+	var x := CityLayout.RIVER_EDGE
+	for g: Rect2 in rail_gaps:
+		if g.position.x <= x + 0.6 and g.end.x >= x - 0.5 and g.end.y > z0 and g.position.y < z1:
+			cuts.append(Vector2(g.position.y, g.end.y))
+	cuts.sort_custom(func(a, b): return a.x < b.x)
+	var z := z0
+	for c: Vector2 in cuts:
+		if c.x > z + 0.05:
+			spans.append(Vector2(z, minf(c.x, z1)))
+		z = maxf(z, c.y)
+	if z < z1 - 0.05:
+		spans.append(Vector2(z, z1))
+	return spans
+
+
+## The far ground (FarCity): the same surfaces as add_ground – asphalt over
+## the land, each block's paving or lawn a kerb above it – on a coarse grid,
+## with no kerbs, walls or quay faces, plus the shore apron (beaches and rocks
+## read from the air). Drawn only while the chunk itself isn't streamed in.
+func add_far_ground(layout: CityLayout, chunk_rect: Rect2) -> void:
+	const FG := 32.0
+	const FE := 14.0
+	var T := layout.terrain
+	var crect := CityLayout._rect_poly(chunk_rect)
+	var outers: Array = []
+	for q in Geometry2D.intersect_polygons(crect, layout.coast):
+		if not Geometry2D.is_polygon_clockwise(q):
+			outers.append(q)
+	if outers.is_empty():
+		return
+	var holes: Array = []
+	for bs in layout.basins:
+		if (bs as Rect2).intersects(chunk_rect):
+			holes.append(CityLayout._rect_poly(bs))
+	_slab(T, outers, holes, func(x: float, z: float) -> float: return T.road_y(x, z), Color(0.2, 0.21, 0.23), FG, FE)
+	for blk in layout.blocks:
+		var poly: PackedVector2Array = blk["poly"]
+		if not CityLayout._bbox(poly).intersects(chunk_rect):
+			continue
+		var kind: String = blk["kind"]
+		if kind == "basin":
+			continue
+		var level: float = blk["level"]
+		var flat := not is_nan(level)
+		var col: Color = Color(0.32, 0.45, 0.24) if kind == "park" else {"cbd": Color(0.55, 0.57, 0.59),
+			"docks": Color(0.53, 0.52, 0.50), "georgian": Color(0.62, 0.55, 0.51),
+			"waterfront": Color(0.56, 0.57, 0.54)}.get(blk["district"], Color(0.58, 0.57, 0.55))
+		var b_outers: Array = []
+		for q in Geometry2D.intersect_polygons(crect, poly):
+			if not Geometry2D.is_polygon_clockwise(q):
+				b_outers.append(q)
+		if b_outers.is_empty():
+			continue
+		var b_holes: Array = blk["holes"].duplicate()
+		var basin: Rect2 = blk["basin"]
+		if basin.has_area():
+			b_holes.append(CityLayout._rect_poly(basin))
+		var hf := (func(x: float, z: float) -> float: return level) if flat \
+			else (func(x: float, z: float) -> float: return T.road_y(x, z) + CityTerrain.KERB)
+		_slab(T, b_outers, b_holes, hf, col, FG, FE)
+		if flat:
+			for g in layout.greens:
+				var gr: Rect2 = (g as Rect2).intersection(chunk_rect)
+				if gr.has_area() and Geometry2D.is_point_in_polygon((g as Rect2).get_center(), poly):
+					top(gr.position.x, gr.position.y, gr.end.x, gr.end.y, level + 0.02, Color(0.32, 0.45, 0.24), KIND_ROOF, 0, 0)
+	_shore(layout, chunk_rect)
 
 
 ## A ground surface over polygons (minus holes), following height(x, z):
 ## Delaunay over the landform's grid points inside plus the boundary sampled
 ## every SLAB_EDGE m, keeping the triangles whose centre is inside.
-func _slab(T: CityTerrain, outers: Array, holes: Array, height: Callable, col: Color) -> void:
+func _slab(T: CityTerrain, outers: Array, holes: Array, height: Callable, col: Color, g := CityTerrain.GRID, edge := SLAB_EDGE) -> void:
 	for o in outers:
 		var poly: PackedVector2Array = o
 		var pts := PackedVector2Array()
-		_densify(poly, SLAB_EDGE, pts)
+		_densify(poly, edge, pts)
 		var my_holes: Array = []
 		for h in holes:
 			var hp: PackedVector2Array = h
@@ -1667,9 +2349,8 @@ func _slab(T: CityTerrain, outers: Array, holes: Array, height: Callable, col: C
 				my_holes.append(hp)
 				var cut: Array = Geometry2D.intersect_polygons(hp, poly)
 				for c in cut:
-					_densify(c, SLAB_EDGE, pts)
+					_densify(c, edge, pts)
 		var bb := CityLayout._bbox(poly)
-		var g := CityTerrain.GRID
 		var x := ceilf(bb.position.x / g) * g
 		while x < bb.end.x:
 			var z := ceilf(bb.position.y / g) * g
@@ -1686,6 +2367,13 @@ func _slab(T: CityTerrain, outers: Array, holes: Array, height: Callable, col: C
 		hs.resize(pts.size())
 		for i in pts.size():
 			hs[i] = height.call(pts[i].x, pts[i].y)
+		# Smooth shading: each point's normal is the area-weighted mean of
+		# the triangles round it. (Flat per-triangle normals lit every facet
+		# of a sloping junction differently – a hard-edged dark patch with a
+		# crease across it.)
+		var kept := PackedInt32Array()
+		var vn := PackedVector3Array()
+		vn.resize(pts.size())
 		for k in range(0, tri.size(), 3):
 			var a := pts[tri[k]]
 			var b := pts[tri[k + 1]]
@@ -1698,18 +2386,33 @@ func _slab(T: CityTerrain, outers: Array, holes: Array, height: Callable, col: C
 			var C := Vector3(c.x, hs[tri[k + 2]], c.y)
 			var n := (B - A).cross(C - A)
 			if n.y < 0.0:
+				n = -n
+			for j in 3:
+				vn[tri[k + j]] += n
+			kept.append(k)
+		for k in kept:
+			var ia := tri[k]
+			var ib := tri[k + 1]
+			var ic := tri[k + 2]
+			var A := Vector3(pts[ia].x, hs[ia], pts[ia].y)
+			var B := Vector3(pts[ib].x, hs[ib], pts[ib].y)
+			var C := Vector3(pts[ic].x, hs[ic], pts[ic].y)
+			if (B - A).cross(C - A).y < 0.0:
 				var t := B
 				B = C
 				C = t
-				n = -n
-			_ground_tri(A, B, C, n.normalized(), col)
+				var ti := ib
+				ib = ic
+				ic = ti
+			_ground_tri_n(A, B, C, _up_normal(vn[ia]), _up_normal(vn[ib]), _up_normal(vn[ic]), col)
 
 
 ## A building's flat roof. UVs run from the roof's centre and UV2.x packs its
 ## half-extents (negative = "roof with extents"), so building.gdshader knows
 ## how far each pixel is from the parapet: grime and flashing along the edges,
 ## drains, a walkway – all without extra vertices.
-func roof_top(x0: float, z0: float, x1: float, z1: float, y: float, col: Color, seed: float) -> void:
+## Warehouse roofs (style 3) add METAL_ROOF to the seed: ribbed metal sheeting.
+func roof_top(x0: float, z0: float, x1: float, z1: float, y: float, col: Color, seed: float, style := -1.0) -> void:
 	var cx := (x0 + x1) * 0.5
 	var cz := (z0 + z1) * 0.5
 	var hx := minf(floorf((x1 - x0) * 2.0), 4095.0)  # half-extent in ¼ m
@@ -1731,9 +2434,25 @@ func roof_top(x0: float, z0: float, x1: float, z1: float, y: float, col: Color, 
 	var cc := Color(col.r, col.g, col.b, KIND_ROOF / 8.0)
 	colors.append_array([cc, cc, cc, cc])
 	uvs.append_array([Vector2(x0 - cx, z0 - cz), Vector2(x1 - cx, z0 - cz), Vector2(x1 - cx, z1 - cz), Vector2(x0 - cx, z1 - cz)])
-	var s2 := Vector2(-(1.0 + hx + hz * 4096.0), seed)
+	var s2 := Vector2(-(1.0 + hx + hz * 4096.0), seed + (METAL_ROOF if style == 3.0 else 0.0))
 	uv2s.append_array([s2, s2, s2, s2])
 	indices.append_array([i, i + 1, i + 2, i, i + 2, i + 3])
+
+
+static func _up_normal(n: Vector3) -> Vector3:
+	return n.normalized() if n.length_squared() > 1e-10 else Vector3.UP
+
+
+## _ground_tri with a normal per corner (smooth-shaded ground).
+func _ground_tri_n(a: Vector3, b: Vector3, c: Vector3, na: Vector3, nb: Vector3, nc: Vector3, col: Color) -> void:
+	var i := verts.size()
+	verts.append_array([a, c, b])
+	normals.append_array([na, nc, nb])
+	var cc := Color(col.r, col.g, col.b, KIND_ROOF / 8.0)
+	colors.append_array([cc, cc, cc])
+	uvs.append_array([Vector2(a.x, a.z), Vector2(c.x, c.z), Vector2(b.x, b.z)])
+	uv2s.append_array([Vector2.ZERO, Vector2.ZERO, Vector2.ZERO])
+	indices.append_array([i, i + 1, i + 2])
 
 
 ## Upward-facing triangle with world-XZ UVs (ground shader), KIND_ROOF.
@@ -1813,36 +2532,29 @@ func _skirt(T: CityTerrain, layout: CityLayout, ring: PackedVector2Array, clip: 
 
 
 const SEA_WALL_LOW := -4.0   # m: sea walls run down under the water (drawn at -1.6)
+## Openings in the esplanade railing (Rect2s, x/z): where a bridge leaves
+## the coast (Skyport Island's, when a game builds it). Empty by default.
+static var rail_gaps: Array = []
 const RAIL_H := 1.1           # m: esplanade railing
 const RAIL_T := 0.5
 
 
-## Westbank's straight strait quay: its z extent (x min, y max).
-static func strait_quay_z(coast: PackedVector2Array) -> Vector2:
-	var r := Vector2(INF, -INF)
-	for p in coast:
-		if p.x > CityLayout.FAR_SHORE - 0.5:
-			r = Vector2(minf(r.x, p.y), maxf(r.y, p.y))
-	return r if r.x < r.y else Vector2.ZERO
-
-
-## The coast's edges (not the straight strait quay, which has its own wall),
-## each as [a, b, outward normal (2-D)], in order round from the north-west
-## corner. Works for both shores: the island's quay is its west edge at
-## RIVER_EDGE; Westbank (the mainland, wholly west of the strait) has its
-## quay as its east edge at FAR_SHORE.
-static func coast_edges(coast: PackedVector2Array) -> Array:
+## The coast's edges (not the straight strait quay in the west), each as
+## [a, b, outward normal (2-D)], in order round from the north-west corner.
+## (Westbank's straight quay is on its EAST side, at FAR_SHORE: with only the
+## Commercial Island's test every Westbank edge was dropped – no sea wall or
+## apron anywhere round it, the esplanade slab ending in mid-air and the
+## sea floor's 16 m cells showing through the water as a brown sawtooth.)
+static func coast_edges(coast: PackedVector2Array, mainland := false) -> Array:
 	var n := coast.size()
 	var out: Array = []
-	var mainland := n > 0 and CityLayout._bbox(coast).end.x < CityLayout.FAR_SHORE + 1.0
 	for i in n:
 		var a := coast[i]
 		var b := coast[(i + 1) % n]
-		if mainland:
-			if a.x > CityLayout.FAR_SHORE - 0.5 and b.x > CityLayout.FAR_SHORE - 0.5:
-				continue  # Westbank's strait quay
-		elif a.x < CityLayout.RIVER_EDGE + 0.5 and b.x < CityLayout.RIVER_EDGE + 0.5:
-			continue  # the island's strait quay
+		if not mainland and a.x < CityLayout.RIVER_EDGE + 0.5 and b.x < CityLayout.RIVER_EDGE + 0.5:
+			continue  # the strait quay
+		if mainland and a.x > CityLayout.FAR_SHORE - 0.5 and b.x > CityLayout.FAR_SHORE - 0.5:
+			continue  # Westbank's strait quay
 		var d := (b - a).normalized()
 		var o := Vector2(d.y, -d.x)
 		if Geometry2D.is_point_in_polygon((a + b) * 0.5 + o * 0.5, coast):
@@ -1856,7 +2568,7 @@ static func coast_edges(coast: PackedVector2Array) -> Array:
 func _coast(layout: CityLayout, clip: Rect2) -> void:
 	var T := layout.terrain
 	var rail := Color(0.3, 0.32, 0.33)
-	for e in coast_edges(layout.coast):
+	for e in coast_edges(layout.coast, layout.is_mainland):
 		var a: Vector2 = e[0]
 		var b: Vector2 = e[1]
 		var o: Vector2 = e[2]
@@ -1868,6 +2580,8 @@ func _coast(layout: CityLayout, clip: Rect2) -> void:
 			var q := a.lerp(b, float(k + 1) / m)
 			if not clip.has_point((p + q) * 0.5):
 				continue
+			var under := (p + q) * 0.5 + o * 1.5
+			var joined := Landforms.enabled and Landforms.contains(under.x, under.y)
 			var yp := T.road_y(p.x, p.y) + CityTerrain.KERB
 			var yq := T.road_y(q.x, q.y) + CityTerrain.KERB
 			var high := maxf(yp, yq) > 6.0
@@ -1877,12 +2591,20 @@ func _coast(layout: CityLayout, clip: Rect2) -> void:
 			var P1 := Vector3(p.x, SEA_WALL_LOW, p.y)
 			var Q1 := Vector3(q.x, SEA_WALL_LOW, q.y)
 			_vface(P0, Q0, Q1, P1, n3, face, KIND_WALL)
-			if layout.harbour and (layout.harbour.rail_gap(p) or layout.harbour.rail_gap(q)):
-				continue  # (open where Harbour Point's bridge and wheel walkway leave)
-			# Railing: a low stone wall just inside the edge, riding the slope.
+			if joined:
+				continue
+			# Railing: a stone plinth just inside the edge riding the slope, an
+			# iron balustrade on it (posts, mid and hand rails) – a promenade
+			# edge you can see the sea through, not a 1.1 m blank wall.
+			var gap := false
+			for g: Rect2 in rail_gaps:
+				if g.has_point((p + q) * 0.5):
+					gap = true
+			if gap:
+				continue
 			var pi := p - o * RAIL_T
 			var qi := q - o * RAIL_T
-			var up := Vector3(0, RAIL_H, 0)
+			var up := Vector3(0, RAIL_PLINTH, 0)
 			var Pi := Vector3(pi.x, yp, pi.y)
 			var Qi := Vector3(qi.x, yq, qi.y)
 			_vface(P0 + up, Q0 + up, Q0, P0, n3, rail, KIND_TRIM)
@@ -1892,7 +2614,43 @@ func _coast(layout: CityLayout, clip: Rect2) -> void:
 			if tn.y > 0.0:
 				top.reverse()
 			quad(top[0], top[1], top[2], top[3], Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO,
-				rail.lightened(0.1), KIND_TRIM, 0, 0)
+				rail.lightened(0.12), KIND_TRIM, 0, 0)
+			var mid_p := (P0 + Pi) * 0.5
+			var mid_q := (Q0 + Qi) * 0.5
+			_iron_bar(mid_p + Vector3(0, RAIL_H - 0.03, 0), mid_q + Vector3(0, RAIL_H - 0.03, 0), n3, 0.07, 0.06)
+			_iron_bar(mid_p + Vector3(0, RAIL_PLINTH + 0.3, 0), mid_q + Vector3(0, RAIL_PLINTH + 0.3, 0), n3, 0.035, 0.035)
+			# Posts every half segment.
+			for f: float in [0.0, 0.5]:
+				var c := mid_p.lerp(mid_q, f)
+				_iron_post(c + Vector3(0, RAIL_PLINTH, 0), RAIL_H - RAIL_PLINTH - 0.03, n3)
+
+
+const RAIL_PLINTH := 0.5
+const RAIL_IRON := Color(0.17, 0.2, 0.2)
+
+
+## A horizontal iron bar from a to b (box: top and both sides).
+func _iron_bar(a: Vector3, b: Vector3, n3: Vector3, w: float, h: float) -> void:
+	var o := n3 * w * 0.5
+	var d := Vector3(0, h, 0)
+	_vface(a + o + d, b + o + d, b + o, a + o, n3, RAIL_IRON, KIND_TRIM)
+	_vface(a - o + d, b - o + d, b - o, a - o, -n3, RAIL_IRON, KIND_TRIM)
+	var tp := [a - o + d, b - o + d, b + o + d, a + o + d]
+	var tn: Vector3 = ((tp[1] - tp[0]) as Vector3).cross(tp[3] - tp[0])
+	if tn.y > 0.0:
+		tp.reverse()
+	quad(tp[0], tp[1], tp[2], tp[3], Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, RAIL_IRON, KIND_TRIM, 0, 0)
+
+
+## A square iron post of height h standing on c (four sides).
+func _iron_post(c: Vector3, h: float, n3: Vector3) -> void:
+	var t := Vector3(-n3.z, 0, n3.x) * 0.03
+	var o := n3 * 0.03
+	var up := Vector3(0, h, 0)
+	_vface(c + o - t + up, c + o + t + up, c + o + t, c + o - t, n3, RAIL_IRON, KIND_TRIM)
+	_vface(c - o + t + up, c - o - t + up, c - o - t, c - o + t, -n3, RAIL_IRON, KIND_TRIM)
+	_vface(c + t + o + up, c + t - o + up, c + t - o, c + t + o, t.normalized(), RAIL_IRON, KIND_TRIM)
+	_vface(c - t - o + up, c - t + o + up, c - t + o, c - t - o, -t.normalized(), RAIL_IRON, KIND_TRIM)
 
 
 ## A vertical face with the winding quad() wants for normal n.
@@ -1910,10 +2668,10 @@ const SHORE_STEP := 8.0      # m between shoreline samples
 
 ## The shoreline: samples along the coast (not the strait quay) as
 ## [point on the sea wall, outward normal, arc length].
-static func shore_samples(coast: PackedVector2Array) -> Array:
+static func shore_samples(coast: PackedVector2Array, mainland := false) -> Array:
 	var out: Array = []
 	var s := 0.0
-	var edges := coast_edges(coast)
+	var edges := coast_edges(coast, mainland)
 	for ei in edges.size():
 		var e: Array = edges[ei]
 		var a: Vector2 = e[0]
@@ -1942,13 +2700,24 @@ static func _snoise(x: float) -> float:
 	return lerpf(absf(a), absf(b), f)
 
 
-## Profile across the apron at one shoreline sample: [distance out, height]
-## rows from the sea wall's foot to under the water, then the rock share.
-## High ground meets the sea in rocky slopes under the cliffs; low ground in
-## a sand beach under the sea wall; the docks keep a plain quay wall.
+## Profile across the apron at one shoreline sample: SHORE_ROWS [distance
+## out, height] rows from the sea wall's foot to the sea bed, then the rock
+## share. Three kinds of coast, blended:
+##   * cliffs (high ground): the esplanade's top course, a short lip, then a
+##     steep craggy face (~60°, jittered along the coast into buttresses and
+##     gullies) down to a boulder foot just above the water, and a short
+##     rocky shelf into deep water – not the old 100 m striped slope;
+##   * low engineered coasts: rock armour piled against the sea wall;
+##   * sand: the North Beach and the odd cove under a low sea wall.
+## Every row is clamped to under half the open water in front of it (a
+## narrow inlet or a headland close by): rows from facing shores never
+## cross. The docks keep a plain quay wall.
+const SHORE_ROWS := 8
+const SEA_SURFACE := -1.6     # the drawn sea (CityWorld._build_water, SeaAndSky.SEA_Y)
 static func shore_profile(layout: CityLayout, smp: Array) -> Array:
 	var T := layout.terrain
 	var p: Vector2 = smp[0]
+	var nrm: Vector2 = smp[1]
 	var s: float = smp[2]
 	var H := T.road_y(p.x, p.y)
 	var x_taper := smoothstep(CityLayout.RIVER_EDGE + 10.0, CityLayout.RIVER_EDGE + 90.0, p.x)
@@ -1958,31 +2727,113 @@ static func shore_profile(layout: CityLayout, smp: Array) -> Array:
 	var n1 := _snoise(s / 70.0)
 	var n2 := _snoise(s / 23.0 + 40.0)
 	var amt := x_taper * (1.0 - dock)
-	var r := smoothstep(4.0, 9.0, H)
-	var w := lerpf(16.0 + 30.0 * n1 + 6.0 * n2, 14.0 + H * 0.9 + 46.0 * pow(n1, 1.6) + 9.0 * n2, r) * amt
-	# North Beach (CoastLife): a long, wide, shallow sand beach.
+	if SkyportIsland.over_bridge_shore(p.x, p.y):
+		# Under a bridge's end: a plain quay wall, straight down into the
+		# water (the abutment stands on it; an apron squeezed to nothing
+		# left a 0.9 m lip of sand at the wall's foot).
+		return [[0.0, -1.2], [0.3, -1.8], [0.6, -2.4], [0.9, -3.0], [1.2, -3.8], [1.5, -4.5], [1.8, -6.0], [2.1, -9.0], 0.0]
+	# Low engineered coasts are rock armour, with sand only in the odd cove
+	# where the shore noise peaks – and on the North Beach.
+	var cove := smoothstep(0.66, 0.84, n1)
+	var cliff := smoothstep(5.0, 14.0, H)
+	var r := maxf(smoothstep(4.0, 9.0, H), 1.0 - cove)
+	var w := (16.0 + 30.0 * n1 + 6.0 * n2) * amt
 	var bk := 0.0 if layout.is_mainland else CoastLife.beach_k(p)
 	if bk > 0.0:
 		r *= 1.0 - bk
-		w = lerpf(w, CoastLife.BEACH_W + 6.0 * n2, bk)
-	var j := func(k: int) -> float: return (_snoise(s / 32.0 + k * 17.3) - 0.5) * r
-	var rock := [[0.0, H - 0.5], [w * 0.07 + 2.0 * j.call(1), H * 0.66 + H * 0.14 * j.call(2)],
-		[w * 0.3 + 6.0 * j.call(3), H * 0.32 + H * 0.2 * j.call(4)],
-		[w * 0.6 + 8.0 * j.call(5), 1.2 + 3.0 * absf(j.call(6)) * 2.0],
-		[w * 0.82 + 4.0 * j.call(7), -0.6], [w, -4.5]]
-	var sand := [[0.0, 0.9], [w * 0.12, 0.85], [w * 0.4, 0.45], [w * 0.62, 0.0], [w * 0.8, -0.9], [w, -3.6]]
+		var bt := clampf((p.x - CoastLife.BEACH_X.x) / (CoastLife.BEACH_X.y - CoastLife.BEACH_X.x), 0.0, 1.0)
+		var crescent := 0.6 + 0.62 * sin(PI * pow(bt, 0.85)) + 0.1 * (n1 - 0.5)
+		w = lerpf(w, CoastLife.BEACH_W * crescent + 6.0 * n2, bk)
+	# (The sea is at -1.6: the water's edge about two thirds of the way out.)
+	var sand := [[0.0, 0.9], [w * 0.06, 0.88], [w * 0.2, 0.72], [w * 0.4, 0.3], [w * 0.62, -0.6], [w * 0.8, -1.5],
+		[w, -3.6], [w + 16.0 * amt, -9.0]]
+	# (Jitter along the coast: one value per row, slow and fast.)
+	var j := func(k: int) -> float: return (_snoise(s / 29.0 + k * 17.3) - 0.5) * 0.7 + (_snoise(s / 9.0 + k * 5.1) - 0.5) * 0.3
+	# Rock armour against a low wall.
+	var arm := [[0.0, H - 0.45], [1.3, H - 0.8], [3.2 + 0.8 * j.call(1), lerpf(H, 0.8, 0.45)], [5.6 + 1.2 * j.call(2), 0.7],
+		[8.0 + 1.5 * j.call(3), -0.1], [11.0 + 1.5 * j.call(4), -1.3], [15.0 + 2.0 * j.call(5), -3.6], [24.0, -9.0]]
+	# A cliff: the face's horizontal run is ~half its height (buttresses
+	# stand out, gullies cut back), a boulder foot, a short rocky shelf.
+	var F := H * (0.42 + 0.16 * n2)
+	var foot := 7.0 + 9.0 * _snoise(s / 41.0 + 3.0)
+	# Buttresses stand out and gullies cut back (the whole face moves).
+	var bu := (_snoise(s / 17.0 + 8.0) - 0.5) * 0.7 + (_snoise(s / 6.0 + 2.0) - 0.5) * 0.3
+	var clf := [[0.0, H - 0.6], [0.7 + 0.5 * j.call(6), H - 1.6 - 0.6 * absf(j.call(7))],
+		[F * (0.2 + 0.24 * j.call(8) + 0.3 * bu), H * (0.76 + 0.12 * j.call(9))],
+		[F * (0.46 + 0.3 * j.call(10) + 0.4 * bu), H * (0.48 + 0.14 * j.call(11))],
+		[F * (0.78 + 0.25 * j.call(12) + 0.35 * bu), H * (0.2 + 0.08 * j.call(13)) + 0.8],
+		[F * (1.0 + 0.2 * bu) + 2.5 + 2.0 * j.call(14), 1.1 + 0.8 * absf(j.call(15))],
+		[F * (1.0 + 0.2 * bu) + foot, -1.0], [F * (1.0 + 0.2 * bu) + foot + 14.0, -9.0]]
+	for k in range(1, SHORE_ROWS):
+		clf[k][0] = maxf(float(clf[k][0]), float(clf[k - 1][0]) + 0.4)
+	var rock: Array = []
+	for k in SHORE_ROWS:
+		rock.append([lerpf(arm[k][0], clf[k][0], cliff), lerpf(arm[k][1], clf[k][1], cliff)])
 	var out: Array = []
-	for k in rock.size():
-		out.append([lerpf(sand[k][0], rock[k][0], r), lerpf(sand[k][1], rock[k][1], r)])
+	for k in SHORE_ROWS:
+		out.append([lerpf(sand[k][0], rock[k][0], r) * amt, lerpf(sand[k][1], rock[k][1], r)])
+	# Clamp the reach to under half the open water in front.
+	out = fit_row(out, shore_reach(layout, p, nrm))
 	out.append(r)
 	return out
 
 
-func _shore(layout: CityLayout, clip: Rect2) -> void:
-	var smp := shore_samples(layout.coast)
+## A profile ([distance out, height] rows) fitted into `reach`: where the
+## profile is already under water by then it stops there (a cove's floor
+## stays shallow and meets the far side's), otherwise it's squeezed (a
+## cliff gets steeper, never ends in mid-air).
+static func fit_row(prof: Array, reach: float) -> Array:
+	var ext: float = prof[-1][0]
+	if ext <= reach or ext < 0.01:
+		return prof
+	var y_at := float(prof[-1][1])
+	for k in prof.size() - 1:
+		var a: Array = prof[k]
+		var b: Array = prof[k + 1]
+		if reach <= float(b[0]):
+			y_at = lerpf(float(a[1]), float(b[1]), clampf((reach - float(a[0])) / maxf(float(b[0]) - float(a[0]), 0.01), 0.0, 1.0))
+			break
+	var out: Array = []
+	if y_at < SEA_SURFACE - 0.6:
+		for k in prof.size():
+			var d: float = prof[k][0]
+			out.append([minf(d, reach), float(prof[k][1]) if d <= reach else y_at])
+	else:
+		var sc := reach / ext
+		for k in prof.size():
+			out.append([float(prof[k][0]) * sc, prof[k][1]])
+	return out
+
+
+## How far a shore row may reach from p along n: under half the distance
+## to the next land in that direction (own coast, a landform, another
+## island), at most 160 m.
+static func shore_reach(layout: CityLayout, p: Vector2, n: Vector2) -> float:
+	var t := 4.0
+	while t < 320.0:
+		var q := p + n * t
+		var hit := Geometry2D.is_point_in_polygon(q, layout.coast) or (Landforms.enabled and Landforms.contains(q.x, q.y)) \
+			or SkyportIsland.contains(q.x, q.y)
+		if hit:
+			return t * 0.45
+		t += 3.0 if t < 60.0 else 6.0
+	return 160.0
+
+
+## Every shoreline sample's rows (world points) and rock share, once per
+## layout (CityWorld warms it on the main thread before chunks build; the
+## worker threads only read it). [[samples], [rows], [rocky], [covered]] –
+## covered: the stretch from this sample to the next lies under a landform
+## (its own ground and shore bands take over there).
+static func shore_rows(layout: CityLayout) -> Array:
+	if not layout.shore_cache.is_empty():
+		return layout.shore_cache
+	var smp := shore_samples(layout.coast, layout.is_mainland)
 	var rows: Array = []
 	var rocky: Array = []
-	for sm in smp:
+	var covered: Array = []
+	for i in smp.size():
+		var sm: Array = smp[i]
 		var prof := shore_profile(layout, sm)
 		var p: Vector2 = sm[0]
 		var n: Vector2 = sm[1]
@@ -1991,7 +2842,78 @@ func _shore(layout: CityLayout, clip: Rect2) -> void:
 		for k in prof.size():
 			var d: float = prof[k][0]
 			r.append(Vector3(p.x + n.x * d, prof[k][1], p.y + n.y * d))
+		SeabedMesh.tuck(r)
 		rows.append(r)
+		var cov := false
+		if Landforms.enabled and i + 1 < smp.size():
+			var m: Vector2 = (p + (smp[i + 1][0] as Vector2)) * 0.5 + n * 1.5
+			cov = Landforms.contains(m.x, m.y)
+		covered.append(cov)
+	var out := [smp, rows, rocky, covered]
+	if Landforms.enabled == (not Landforms.forms().is_empty()):
+		layout.shore_cache = out
+	return out
+
+
+## Where the shore meets the sea, for the foam (Shoreline): each uncovered
+## stretch's waterline (its rows crossing the sea surface), plus the
+## straight strait quay's wall.
+static func waterline_edges(layout: CityLayout) -> Array:
+	var sr := shore_rows(layout)
+	var smp: Array = sr[0]
+	var rows: Array = sr[1]
+	var covered: Array = sr[3]
+	var wl: Array = []
+	var ok: Array = []
+	for i in smp.size():
+		var row: Array = rows[i]
+		var q: Vector2 = smp[i][0]
+		var found := false
+		for j in row.size() - 1:
+			var a: Vector3 = row[j]
+			var b: Vector3 = row[j + 1]
+			if a.y >= SEA_SURFACE and b.y < SEA_SURFACE:
+				var v := a.lerp(b, (a.y - SEA_SURFACE) / maxf(a.y - b.y, 0.001))
+				q = Vector2(v.x, v.z)
+				found = true
+				break
+		wl.append(q)
+		ok.append(found)
+	var out: Array = []
+	for i in smp.size() - 1:
+		if covered[i] or not ok[i] or not ok[i + 1] or (wl[i] as Vector2).distance_to(wl[i + 1]) > SHORE_STEP * 2.5:
+			continue
+		out.append([wl[i], wl[i + 1], smp[i][1]])
+	var x := CityLayout.FAR_SHORE if layout.is_mainland else CityLayout.RIVER_EDGE
+	for e in Shoreline.polygon_edges(layout.coast):
+		if absf((e[0] as Vector2).x - x) < 0.5 and absf((e[1] as Vector2).x - x) < 0.5:
+			out.append(e)
+	return out
+
+
+## The shore rows at the sample nearest p (Landforms stitches its bands'
+## ends to the city's here): [row (world points), rock share].
+static func shore_row_at(layout: CityLayout, p: Vector2) -> Array:
+	var sr := shore_rows(layout)
+	var smp: Array = sr[0]
+	if smp.is_empty():
+		return [[], 1.0]
+	var bi := 0
+	var bd := INF
+	for i in smp.size():
+		var d := (smp[i][0] as Vector2).distance_squared_to(p)
+		if d < bd:
+			bd = d
+			bi = i
+	return [sr[1][bi], sr[2][bi]]
+
+
+func _shore(layout: CityLayout, clip: Rect2) -> void:
+	var sr := shore_rows(layout)
+	var smp: Array = sr[0]
+	var rows: Array = sr[1]
+	var rocky: Array = sr[2]
+	var covered: Array = sr[3]
 	var rock := Color(0.23, 0.225, 0.225)
 	var sand := Color(0.78, 0.7, 0.52)
 	for i in smp.size() - 1:
@@ -2000,18 +2922,26 @@ func _shore(layout: CityLayout, clip: Rect2) -> void:
 		var mid: Vector3 = (A[0] + B[0]) * 0.5
 		if not clip.has_point(Vector2(mid.x, mid.z)):
 			continue
-		if (A[-1] as Vector3).distance_to(A[0]) < 0.5 and (B[-1] as Vector3).distance_to(B[0]) < 0.5:
+		if covered[i]:
+			continue  # (under a landform: its ground and shore take over)
+		if (A[0] as Vector3).distance_to(B[0]) > SHORE_STEP * 1.6:
+			continue  # (across a skipped straight quay)
+		var ha := Vector2((A[-1] as Vector3).x - (A[0] as Vector3).x, (A[-1] as Vector3).z - (A[0] as Vector3).z)
+		var hb := Vector2((B[-1] as Vector3).x - (B[0] as Vector3).x, (B[-1] as Vector3).z - (B[0] as Vector3).z)
+		if ha.length() < 0.5 and hb.length() < 0.5:
 			continue  # no apron here (docks quay)
-		var high: bool = float(rocky[i]) + float(rocky[i + 1]) > 1.0
+		var ra: float = rocky[i]
+		var rb: float = rocky[i + 1]
 		var out_n := Vector3(smp[i][1].x, 0.0, smp[i][1].y)
 		for k in A.size() - 1:
 			var a: Vector3 = A[k]
 			var b: Vector3 = B[k]
 			var c: Vector3 = B[k + 1]
 			var d: Vector3 = A[k + 1]
-			var col := rock if high else sand
-			if not high and k == A.size() - 2:
-				col = sand.darkened(0.25)
+			# (Per vertex: rock fades into sand along the coast instead of
+			# switching at one quad – the old straight cut across the beach.)
+			var ca := sand.lerp(rock, smoothstep(0.35, 0.65, ra))
+			var cb := sand.lerp(rock, smoothstep(0.35, 0.65, rb))
 			var nn := (c - a).cross(b - d)
 			if nn.length_squared() < 1e-8:
 				nn = (c - a).cross(d - b)
@@ -2020,8 +2950,19 @@ func _shore(layout: CityLayout, clip: Rect2) -> void:
 				b = d
 				d = t
 				nn = -nn
-			quad(a, b, c, d, nn.normalized(), Vector2(a.x, a.z), Vector2(b.x, b.z), Vector2(c.x, c.z),
-				Vector2(d.x, d.z), col, KIND_SHORE, 0, 0)
+				quad_c(a, b, c, d, nn.normalized(), [ca, ca, cb, cb], KIND_SHORE)
+			else:
+				quad_c(a, b, c, d, nn.normalized(), [ca, cb, cb, ca], KIND_SHORE)
+
+
+## A quad with a colour per corner (UV = world x/z; shore bands).
+func quad_c(a: Vector3, b: Vector3, c: Vector3, d: Vector3, n: Vector3, cols: Array, kind: float) -> void:
+	quad(a, b, c, d, n, Vector2(a.x, a.z), Vector2(b.x, b.z), Vector2(c.x, c.z), Vector2(d.x, d.z), cols[0], kind, 0, 0)
+	var nv := verts.size()
+	for k in 4:
+		var cc: Color = cols[k]
+		cc.a = colors[nv - 4 + k].a
+		colors[nv - 4 + k] = cc
 
 
 ## The ground over `r`, dy above the road surface (CityTerrain.road_y): a
@@ -2121,7 +3062,13 @@ func _add_shaped(b: Dictionary, detailed: bool, style: float, seed: float, col: 
 		var y0: float = t[4]
 		var y1: float = t[5]
 		var fp := footprint(b, t)
-		walls_poly(fp, y0, y1, col, wall_kind, style, seed, y0 - base)
+		var span := _window_band(y0, y1, base, int(style), seed)
+		if span.x > y0 + 0.001:
+			walls_poly(fp, y0, span.x, col, wall_kind, style + 40.0, seed, y0 - base)
+		if span.y > span.x + 0.001:
+			walls_poly(fp, span.x, span.y, col, wall_kind, style, seed, span.x - base)
+		if y1 > span.y + 0.001:
+			walls_poly(fp, span.y, y1, col, wall_kind, style + 40.0, seed, span.y - base)
 		if _overhangs(tiers, i) or not _on_ground(b, t) and i == 0:
 			cap_poly(fp, y0, col.darkened(0.25), KIND_TRIM, style, seed, false)
 		if not detailed:
@@ -2140,13 +3087,14 @@ func _add_shaped(b: Dictionary, detailed: bool, style: float, seed: float, col: 
 		walls_poly(inner, ry, ry + PARAPET, trim.darkened(0.15), KIND_TRIM, 0, 0, -1.0, true)
 		ring_poly(co, inner, ry + PARAPET, trim)
 		if not glassy and not light:
-			var ly := base + (floorf((y0 - base) / LEDGE_EVERY) + 1.0) * LEDGE_EVERY
+			var repeat_height := 4.0 * facade_storey(int(style), seed)
+			var ly := base + (floorf((y0 - base) / repeat_height) + 1.0) * repeat_height
 			var lo := offset_poly(fp, LEDGE_OUT)
 			while ly < y1 - 4.0:
 				walls_poly(lo, ly, ly + 0.32, trim, KIND_TRIM, style, seed)
 				ring_poly(lo, fp, ly, trim.darkened(0.25), false)
 				ring_poly(lo, fp, ly + 0.32, trim.lightened(0.1))
-				ly += LEDGE_EVERY
+				ly += repeat_height
 		if _has_plinth(b, i):
 			var pp := offset_poly(fp, PLINTH_OUT)
 			walls_poly(pp, base, base + PLINTH_H, col.darkened(0.3), KIND_TRIM, style, seed)
@@ -2369,7 +3317,7 @@ func cap_poly(pts: PackedVector2Array, y: float, col: Color, kind: float, style:
 	if roof:
 		var hx := minf(floorf((hi.x - lo.x) * 2.0), 4095.0)
 		var hz := minf(floorf((hi.y - lo.y) * 2.0), 4095.0)
-		s2 = Vector2(-(1.0 + hx + hz * 4096.0), seed)
+		s2 = Vector2(-(1.0 + hx + hz * 4096.0), seed + (METAL_ROOF if style == 3.0 else 0.0))
 		kind = KIND_ROOF
 	var nrm := Vector3.UP if up else Vector3.DOWN
 	var nw := xf.basis * nrm if _xf_on else nrm
@@ -2417,6 +3365,10 @@ func ring_poly(outer: PackedVector2Array, inner: PackedVector2Array, y: float, c
 static func collision_hulls(b: Dictionary) -> Array[PackedVector3Array]:
 	var out: Array[PackedVector3Array] = []
 	if not shaped(b):
+		if _has_pitched_roof(b):
+			var tier: Array = b["tiers"][0]
+			var eave := float(tier[5]) + cornice_h(b) * 0.5
+			out.append(BuildingMesher.new()._pitched_roof(b, tier, eave, cornice_out(b), Color.WHITE, Color.WHITE, false, true))
 		return out
 	var o := cornice_out(b)
 	var ch := cornice_h(b)

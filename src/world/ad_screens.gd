@@ -196,6 +196,8 @@ func _fp(f: Dictionary, u: float, out: float, y: float) -> Vector3:
 ## Checks a screen rect on a face (u0..u1 along, y0..y1 up). Returns the
 ## standoff it needs (proud of any feature it covers) or -1 if it can't go.
 func _check(b: Dictionary, f: Dictionary, u0: float, u1: float, y0: float, y1: float, key: String) -> float:
+	if b.has("street_use") and y0 < float(b["apt"]["y1"]) + 1.1:
+		return -1.0
 	if u0 < 0.3 or u1 > float(f["w"]) - 0.3 or y1 - y0 < 1.0:
 		return -1.0
 	for r: Rect2 in _occupied.get(key, []):
@@ -248,7 +250,7 @@ func _bid(b: Dictionary) -> int:
 
 
 func _usable(b: Dictionary) -> bool:
-	return b["kind"] == "normal" and not b.has("apt") and not b.has("shape") and (b["tiers"] as Array).size() > 0
+	return b["kind"] == "normal" and (not b.has("apt") or b.has("street_use")) and not b.has("shape") and (b["tiers"] as Array).size() > 0
 
 
 # ------------------------------------------------------------ Lumen Circus
@@ -724,7 +726,16 @@ func _screen_geo(g: Dictionary, s: Dictionary) -> void:
 		var e0: Vector3 = pts[0] - (pts[1] - pts[0]).normalized() * 2.0
 		var e1: Vector3 = pts[-1] + (pts[-1] - pts[-2]).normalized() * 2.0
 		var u := Vector3.UP
-		_quad(G, [Vector3(e0.x, gy, e0.z), Vector3(e1.x, gy, e1.z), Vector3(e1.x, gy, e1.z) + nm * reach, Vector3(e0.x, gy, e0.z) + nm * reach],
+		var p00 := Vector3(e0.x, gy, e0.z)
+		var p10 := Vector3(e1.x, gy, e1.z)
+		var p11 := Vector3(e1.x, gy, e1.z) + nm * reach
+		var p01 := Vector3(e0.x, gy, e0.z) + nm * reach
+		if not free:
+			p00.y = layout.ground_y(p00.x, p00.z) + 0.06
+			p10.y = layout.ground_y(p10.x, p10.z) + 0.06
+			p11.y = layout.ground_y(p11.x, p11.z) + 0.06
+			p01.y = layout.ground_y(p01.x, p01.z) + 0.06
+		_quad(G, [p00, p10, p11, p01],
 			[u, u, u, u], [Vector2(0, 0), Vector2(1, 0), Vector2(1, 1), Vector2(0, 1)], code, gc)
 
 

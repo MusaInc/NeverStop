@@ -11,7 +11,7 @@ const DEFAULT_PATH := "user://save.json"
 var path := DEFAULT_PATH
 var data := {}
 const DEFAULTS := {
-	"version": 1,
+	"version": 2,       # 2: heat on the ×10 scale (2.0.1)
 	"cash": 0,
 	"cash_earned": 0,
 	"car": "kestrel",
@@ -71,6 +71,14 @@ func load_data() -> void:
 ## wrong-typed fields go back to their defaults, the rest is kept (SH-03).
 func _sanitise() -> void:
 	SafeSave.repair(data, DEFAULTS)
+	# Version 1 saves kept heat on the old scale (heat 10 there is heat 1 now).
+	if int(data.get("version", 1)) < 2:
+		if int(data["best_heat"]) > 0:
+			data["best_heat"] = maxi(1, ceili(float(data["best_heat"]) / 10.0))
+		for h in data["history"]:
+			if h is Dictionary and h.has("heat"):
+				h["heat"] = maxi(1, ceili(float(h["heat"]) / 10.0))
+		data["version"] = 2
 	data["cash"] = maxi(0, int(data["cash"]))
 	var owned: Array = []
 	for id in data["owned"]:

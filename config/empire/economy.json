@@ -1,0 +1,244 @@
+{
+  "_doc": "Economy tuning. Districts are keyed island:district (CityLayout.district on each landmass). footfall = shoppers per open hour for a 50-reputation shop; affluence scales what shoppers will pay; rent_k scales premises rent; mix weights the categories people come in for.",
+  "start": {
+    "personal_cash": 650,
+    "company_cash": 0,
+    "hour": 7.5,
+    "day": 1
+  },
+  "minutes_per_real_second": 1.0,
+  "footfall_scale": 1.65,
+  "districts": {
+    "west:suburb": {
+      "name": "Westbank Estates",
+      "island": "west",
+      "footfall": 9.0,
+      "affluence": 0.92,
+      "rent_k": 1.0,
+      "mix": {
+        "groceries": 1.5,
+        "household": 1.3,
+        "drinks": 1.0,
+        "snacks": 0.9,
+        "sweets": 0.9,
+        "hot": 0.6,
+        "clothing": 0.7,
+        "shoes": 0.6,
+        "accessories": 0.7,
+        "bakery": 1.2,
+        "takeaway": 1.4,
+        "tech": 0.6
+      }
+    },
+    "west:midtown": {
+      "name": "Westbank Centre",
+      "island": "west",
+      "footfall": 12.0,
+      "affluence": 0.97,
+      "rent_k": 1.25,
+      "mix": {
+        "groceries": 1.1,
+        "household": 0.9,
+        "drinks": 1.2,
+        "snacks": 1.1,
+        "sweets": 1.0,
+        "hot": 1.0,
+        "clothing": 1.0,
+        "shoes": 0.9,
+        "accessories": 0.9,
+        "bakery": 1.0,
+        "takeaway": 1.3,
+        "tech": 0.9
+      }
+    },
+    "west:waterfront": {
+      "name": "Westbank Quay",
+      "island": "west",
+      "footfall": 8.0,
+      "affluence": 0.9,
+      "rent_k": 0.85,
+      "mix": {
+        "groceries": 0.7,
+        "household": 0.6,
+        "drinks": 1.5,
+        "snacks": 1.4,
+        "sweets": 0.9,
+        "hot": 1.4,
+        "clothing": 0.6,
+        "shoes": 0.6,
+        "accessories": 0.8,
+        "bakery": 0.9,
+        "takeaway": 1.6,
+        "tech": 0.6
+      }
+    },
+    "east:docks": {
+      "name": "Harbour Docks",
+      "island": "east",
+      "footfall": 11.0,
+      "affluence": 1.0,
+      "rent_k": 1.3,
+      "mix": {
+        "groceries": 0.6,
+        "household": 0.6,
+        "drinks": 1.5,
+        "snacks": 1.5,
+        "sweets": 1.0,
+        "hot": 1.6,
+        "clothing": 0.6,
+        "shoes": 0.7,
+        "accessories": 0.7,
+        "bakery": 1.0,
+        "takeaway": 1.8,
+        "tech": 0.8
+      }
+    },
+    "east:waterfront": {
+      "name": "Harbourfront",
+      "island": "east",
+      "footfall": 16.0,
+      "affluence": 1.15,
+      "rent_k": 2.1,
+      "mix": {
+        "groceries": 0.8,
+        "household": 0.5,
+        "drinks": 1.5,
+        "snacks": 1.2,
+        "sweets": 1.4,
+        "hot": 1.3,
+        "clothing": 1.2,
+        "shoes": 1.0,
+        "accessories": 1.3,
+        "bakery": 1.2,
+        "takeaway": 1.3,
+        "tech": 1.0
+      }
+    },
+    "east:midtown": {
+      "name": "Midtown",
+      "island": "east",
+      "footfall": 18.0,
+      "affluence": 1.1,
+      "rent_k": 1.8,
+      "mix": {
+        "groceries": 1.0,
+        "household": 0.8,
+        "drinks": 1.3,
+        "snacks": 1.2,
+        "sweets": 1.1,
+        "hot": 1.3,
+        "clothing": 1.4,
+        "shoes": 1.3,
+        "accessories": 1.2,
+        "bakery": 1.1,
+        "takeaway": 1.2,
+        "tech": 1.3
+      }
+    },
+    "east:cbd": {
+      "name": "Financial District",
+      "island": "east",
+      "footfall": 22.0,
+      "affluence": 1.3,
+      "rent_k": 3.0,
+      "mix": {
+        "groceries": 0.5,
+        "household": 0.3,
+        "drinks": 1.6,
+        "snacks": 1.3,
+        "sweets": 0.9,
+        "hot": 2.0,
+        "clothing": 1.1,
+        "shoes": 1.0,
+        "accessories": 1.0,
+        "bakery": 1.5,
+        "takeaway": 1.5,
+        "tech": 1.6
+      }
+    },
+    "east:georgian": {
+      "name": "Old Town",
+      "island": "east",
+      "footfall": 12.0,
+      "affluence": 1.25,
+      "rent_k": 2.0,
+      "mix": {
+        "groceries": 1.4,
+        "household": 1.0,
+        "drinks": 1.0,
+        "snacks": 0.8,
+        "sweets": 1.1,
+        "hot": 1.2,
+        "clothing": 1.5,
+        "shoes": 1.3,
+        "accessories": 1.4,
+        "bakery": 1.5,
+        "takeaway": 0.9,
+        "tech": 1.0
+      }
+    }
+  },
+  "hour_curve": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0.35,
+    0.8,
+    1.25,
+    1.0,
+    0.85,
+    0.95,
+    1.35,
+    1.2,
+    0.9,
+    0.9,
+    1.05,
+    1.4,
+    1.5,
+    1.2,
+    0.95,
+    0.7,
+    0.45,
+    0.2
+  ],
+  "basket": {
+    "min": 1,
+    "max": 4,
+    "impulse": 0.3
+  },
+  "wtp_spread": [
+    0.9,
+    1.7
+  ],
+  "reputation": {
+    "start": 40,
+    "visit_ok": 0.25,
+    "stockout": -0.6,
+    "too_expensive": -0.35,
+    "slow_queue": -0.5,
+    "dirty": -0.4,
+    "left_unserved": -1.2,
+    "daily_decay_to": 40,
+    "daily_decay": 0.05
+  },
+  "patience_minutes": [
+    6,
+    14
+  ],
+  "dirt_per_customer": 0.0045,
+  "utilities_base": 6.0,
+  "card_fee": 0.015,
+  "loan": {
+    "daily_rate": 0.004,
+    "max_factor": 0.8,
+    "min_offer": 1500,
+    "term_days": 30
+  },
+  "wholesale_delivery_fee": 35.0,
+  "fuel_per_km": 0.22,
+  "competition_radius": 140.0,
+  "competition_factor": 0.75
+}

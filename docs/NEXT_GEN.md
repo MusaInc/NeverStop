@@ -36,6 +36,7 @@ Baseline: unit 53/53, game tests 19/19. Captures (`before` worktree at f75e67e).
 | ground / building / water / sky / hinterland / look / traffic / pedestrian shaders | high | expressway ring paint kept; yellow box hatch dropped; clouds 4× faster (sub-pixel drift judders on 8-bit) | **done** |
 | PBR detail textures | high | CC0 Poly Haven + owner studies, 16 MB | **done** |
 | Atmosphere (lighting/weather model) | high | NS day 05:30–18:30 kept (WorldState's long day is WorldState-only); no interiors; shade ≤ 0.80 opacity (readability at speed); puddles only from rain | **done** |
+| **The whole map** (CityLayout/CityRoads/CityWorld/BuildingMesher/infrastructure, Westbank, Skyport Island + airport + marina, Landforms, CoastKit, Shoreline, StreetClutter, FoliageKit, TreeImpostors, FarCity, IslandTraffic/AirTraffic/IslandLife, RoadNet with Skyport lanes) | owner: "exactly same map as WorldState" (2026-12-04) | taken verbatim; NEVER STOP's Diagonal Expressway and Harbour Point **removed** (owner's choice), its own map variants (beach steps, pier rules, flyover details) dropped. Stubbed only: web-swing spawn checks, career boards/trophies in home interiors. Minimap extended south to Skyport + landforms | **done** |
 | WaterMirror (planar reflection) | low | an extra full render of the scene: wrong trade for a 60 fps chase | skipped |
 | CityReflections (box probes) | medium | probe updates cost frames at 40 m/s; fake_reflect fallback carries it | skipped (Low path) |
 | LampLights (real spot lights near camera) | medium | candidate for High preset | later |
@@ -64,3 +65,10 @@ Baseline: unit 53/53, game tests 19/19. Captures (`before` worktree at f75e67e).
 - LampLights on the High preset.
 - Nothing here is measured on an iPhone: the VPS has no GPU. The first TestFlight build is the
   device check for 60 fps, thermals and the first-launch preset.
+
+## 2.0.1 – heat ×10 (owner, 2026-12-04)
+"heat 10 is heat 1, heat 20 is heat 2 …": `PursuitDirector.level() = heat × 10` drives dispatch, skill,
+aggression, ramming, roadblocks, spikes and air support; the HUD shows `heat`. Past level 10 the unit count
+is capped (`TOTAL_CAP` 150, the old heat 10 measured flat at 120) and heat climbs through the mix (level 20:
+interceptors + heavies; level 30: no patrol cars, interceptor roadblocks) and faster roadblocks. Heat still
+rises on the old clock (heat 2 at 15 s, 3 at 35 s …).

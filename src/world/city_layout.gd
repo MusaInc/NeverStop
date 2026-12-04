@@ -32,7 +32,7 @@ const BRIDGE_Z := -17.0
 ## outermost streets an esplanade runs to the sea wall (cliffs on the east,
 ## where the land is high).
 const ESPLANADE := 18.0
-const SEA_REACH := 4000.0
+const SEA_REACH := 9000.0   # (4 km: the sea's straight edge showed from the air)
 const BRIDGE_DECK := 24.0
 const BRIDGE_TOWERS := [-80.0, -340.0]
 const BRIDGE_TOWER_TOP := 132.0
@@ -81,12 +81,7 @@ var sea: Array = []            # Rect2 (also in `water`); the island is cut out 
 var reserved: Array = []       # Rect2 footprints owned by landmarks and set pieces (world, axis-aligned)
 var structures: Array = []     # Dictionary specs for BuildingMesher.add_structure (cranes, bridge)
 var bridge_ramp := PackedVector3Array()  # island approach, deck centreline
-## The Diagonal Expressway (island only; null on the mainland or if it
-## couldn't be laid out) and the street-layer collision of its deck.
-var expressway: Expressway
-## Harbour Point on the south coast (island only; null if not laid out).
-var harbour: HarbourPoint
-var street_obbs: Array = []    # [Transform3D, size]: oriented boxes that collide as street
+var bridge_promenade := PackedVector2Array()
 var public_furniture: Array = []  # authored public spaces, merged with street furniture
 var public_gardens: Array[Vector3] = []
 var anchor_lines: Array = []   # [from:Vector3, to:Vector3] web anchors on thin structures (jibs, cables)
@@ -97,8 +92,12 @@ var kit_hulls: Array = []
 var pieces: SetPieces
 ## The railway the trains run on (and the City Loop's viaduct, stations and bridge).
 var rail: RailNetwork
+## Buildings _district_character lowered (tools/tests read it).
+var district_lowered := 0
 ## The five homes (Apartments.place, after everything else is laid out).
-
+var apartments: Apartments
+## City Empire: shop units and wholesale warehouses cut into ground floors (Premises).
+var premises: Premises
 var roads: CityRoads
 ## The ground (see CityTerrain): the landform on a regular grid.
 var terrain := CityTerrain.new()
@@ -107,11 +106,58 @@ var is_mainland := false
 ## The mainland's layout, on the island's (CityWorld sets it): is_water and
 ## ground_y answer for both lands.
 var mainland: CityLayout
+## BuildingMesher.shore_rows: the shore apron's rows, computed once.
+var shore_cache: Array = []
 var _plant_candidates: Array = []  # rooftop cooling towers, placed last (_place_plant)
 var _sites: Array = []         # [Rect2 (local), district, rot, pivot] construction lots, built after the blocks
 var _block_grid := {}          # Vector2i (BLOCK_CELL cells) -> block indices
 const BLOCK_CELL := 40.0
 const BOUNDS := Rect2(30.0, -656.0, 1000.0, 1271.0)
+
+
+## Every streetlight's bracket over the road: turned (about its column, which
+## stays where it is) so the lantern - CityWorld.LAMP_HEAD, on the model's -Z
+## side - points at the nearest road centreline within 20 m. Several placement
+## routines added a quarter turn, so ~94% of lamps hung their lantern along
+## the pavement instead of over the carriageway (tools/lamp_audit.gd).
+func aim_streetlights() -> void:
+	const CELL := 40.0
+	var grid := {}
+	for r: Dictionary in roads.roads:
+		var pts: PackedVector2Array = r["pts"]
+		for j in pts.size() - 1:
+			var a: Vector2 = pts[j]
+			var b: Vector2 = pts[j + 1]
+			var lo := Vector2i(floori(minf(a.x, b.x) / CELL), floori(minf(a.y, b.y) / CELL))
+			var hi := Vector2i(floori(maxf(a.x, b.x) / CELL), floori(maxf(a.y, b.y) / CELL))
+			for cx in range(lo.x, hi.x + 1):
+				for cy in range(lo.y, hi.y + 1):
+					var k := Vector2i(cx, cy)
+					if not grid.has(k):
+						grid[k] = []
+					(grid[k] as Array).append([a, b])
+	for i in props.size():
+		if String(props[i][0]) != "streetlight":
+			continue
+		var xf: Transform3D = props[i][1]
+		if xf.origin.y > ground_y(xf.origin.x, xf.origin.z) + 2.5:
+			continue   # (on a bridge or viaduct: its own routine aims it at the deck)
+		var o := Vector2(xf.origin.x, xf.origin.z)
+		var c := Vector2i(floori(o.x / CELL), floori(o.y / CELL))
+		var best := 20.0
+		var bp := Vector2.INF
+		for dx in range(-1, 2):
+			for dy in range(-1, 2):
+				for seg in grid.get(c + Vector2i(dx, dy), []):
+					var q := Geometry2D.get_closest_point_to_segment(o, seg[0], seg[1])
+					var dd := q.distance_to(o)
+					if dd < best:
+						best = dd
+						bp = q
+		if bp == Vector2.INF or best < 0.5:
+			continue
+		var v := (bp - o).normalized()
+		props[i] = ["streetlight", Transform3D(Basis(Vector3.UP, atan2(-v.x, -v.y)), xf.origin)]
 
 
 func generate(p_seed := 1207) -> CityLayout:
@@ -128,35 +174,31 @@ func generate(p_seed := 1207) -> CityLayout:
 	keep_out.append(_rect_poly(Rect2(CBD_CENTER.x - 40 - 22, CBD_CENTER.y + 60 - 22, 44, 44)))  # beacon plaza
 	keep_out.append(_rect_poly(Rect2(SetPieces.SHIP_AT - Vector2(50, 32), Vector2(100, 64))))  # the ship's basin
 	roads = CityRoads.new().generate(seed, district, BOUNDS, keep_out)
-	roads.bake_field(1.25)
+	_bridge_spurs("island")
+	roads.bake_field(2.0)
 	coast = roads.coast
 	island = _bbox(coast)
 	terrain.build(island.grow(80.0))
 	_lift_on_slope(ls)
 	_bridge()
-	var ex := Expressway.new(self)
-	if ex.plan():
-		expressway = ex
-		ex.build()
 	_blocks()
 	_construction()
 	# Westbank first: the City Loop crosses the strait and turns round on its
 	# quay (its ground, its buildings kept clear of the turning loop).
 	mainland = CityLayout.new().generate_mainland(p_seed)
+	_bridge_approach_piers()
 	rail = RailNetwork.new(self)
 	rail.build_city_loop()
 	_skybridges()  # (after the line: it may have cleared a tower from its path)
 	pieces.lighthouse()
 	CoastLife.new(self).build()  # North Beach and the Marina
-	var hp := HarbourPoint.new(self)
-	if hp.plan():
-		harbour = hp
-		hp.build()
 	_traffic()
 	_sea()
 	CityInfrastructure.public_spaces(self)
 	_place_plant()
-
+	apartments = Apartments.place(self)
+	premises = Premises.place(self)
+	_district_character()
 	# Last: plazas and parks on both shores, clear of the City Loop.
 	var rail_lines: Array = []
 	for ln in rail.lines:
@@ -164,6 +206,19 @@ func generate(p_seed := 1207) -> CityLayout:
 	CityInfrastructure.open_ground(self, rail_lines)
 	if mainland != null:
 		CityInfrastructure.open_ground(mainland, rail_lines)
+	# The Airport Line (planned with Skyport's roads) runs on the city's
+	# trains: Westbank – Airport Central – Skyport Commercial – Harbour Quay.
+	if SkyportIsland.enabled:
+		for ln: Dictionary in SkyportIsland.plan(self).get("rail", []):
+			rail.lines.append(ln)
+	# Keep the city lots, bridge piers and original junction generation stable.
+	CityInfrastructure.close_bridge_underpass(self)
+	if not bridge_promenade.is_empty():
+		roads.bake_field(2.0, "_bridge_walk")
+		CityInfrastructure.bridge_walk(self)
+	aim_streetlights()
+	if mainland != null:
+		mainland.aim_streetlights()
 	return self
 
 
@@ -251,7 +306,8 @@ func generate_mainland(p_seed := 1207) -> CityLayout:
 				if not Geometry2D.is_polygon_clockwise(q) and CityRoads._area(q) > 30.0:
 					kept.append({"poly": q, "district": b["district"], "kind": "plaza"})
 		roads.blocks = kept
-	roads.bake_field(1.25)
+	_bridge_spurs("mainland")
+	roads.bake_field(2.0)
 	coast = roads.coast
 	island = _bbox(coast)
 	terrain.build(island.grow(80.0))
@@ -268,13 +324,17 @@ func generate_mainland(p_seed := 1207) -> CityLayout:
 	_traffic()
 	CityInfrastructure.public_spaces(self)
 	_place_plant()
+	premises = Premises.place(self)
 	return self
 
 
 func _sea() -> void:
 	# The strait (west, the old river) and the open sea everywhere else; the
 	# island's land is cut out of it by is_water().
-	water.append(Rect2(FAR_SHORE, -2500, RIVER_EDGE - FAR_SHORE, 5000))
+	# (The strait runs the sea's full length: it stopped at ±2.5 km while the
+	# sea either side ran on to SEA_REACH - two dark 470 m holes in the water
+	# on the horizon north and south.)
+	water.append(Rect2(FAR_SHORE, -SEA_REACH, RIVER_EDGE - FAR_SHORE, SEA_REACH * 2.0))
 	sea = [Rect2(RIVER_EDGE, -SEA_REACH, SEA_REACH, SEA_REACH * 2.0),
 		Rect2(-SEA_REACH, -SEA_REACH, SEA_REACH + FAR_SHORE, SEA_REACH * 2.0)]  # (round the mainland too)
 	water.append_array(sea)
@@ -369,11 +429,60 @@ func _to_world(snap: Array, rot: float, pivot: Vector2) -> void:
 
 
 # ---------------------------------------------------------------- blocks
+## Bridge approaches (Skyport's road bridges): a street from the coast
+## road's centre line straight out to the sea wall, towards the bridge's
+## island landing – a real T-junction (the road field draws its junction
+## box, traffic turns onto it); the bridge starts at its end.
+## [{name, pts: [on the ring, past the sea wall], u}]
+var bridge_spurs: Array = []
+const SPUR_HALF := 13.5        # m: the corridor (22 m road + verges under the parapets)
+const SPUR_WALL_GAP := 0.3     # m of esplanade kept along the sea wall (its coping)
+
+
+func _bridge_spurs(which: String) -> void:
+	bridge_spurs.clear()
+	if not SkyportIsland.enabled:
+		return
+	for i in SkyportIsland.BRIDGES.size():
+		var bd: Array = SkyportIsland.BRIDGES[i]
+		if String(bd[3]) != which:
+			continue
+		var lz: float = SkyportIsland.LANDINGS[int(bd[1])]
+		var F := SkyportIsland.w(Vector3(SkyportIsland.QUAY_X, SkyportIsland.LAND_Y, lz))
+		var R := SkyportIsland._coast_road_point(self, bd[2])
+		var u := (Vector2(F.x, F.z) - R).normalized()
+		var e := R
+		var guard := 0
+		while Geometry2D.is_point_in_polygon(e, roads.coast) and guard < 600:
+			e += u * 0.5
+			guard += 1
+		e += u * 2.0
+		var r := {"pts": PackedVector2Array([R, e]), "w": 22.0, "kind": "major", "name": String(bd[0]) + " Approach",
+			"id": roads.roads.size()}
+		roads.roads.append(r)
+		roads.by_name[r["name"]] = r
+		bridge_spurs.append({"name": bd[0], "pts": r["pts"], "u": u})
+
+
 func _blocks() -> void:
 	# The esplanade round the coast: one raised pavement (a hole = the land
 	# inside the ring road's outer kerb).
 	var rc := roads._ring_coast()
 	var hole: PackedVector2Array = Geometry2D.offset_polygon(rc, -CityRoads.ESPLANADE)[0]
+	# Bridge approaches cross it as streets: their corridors join the hole
+	# (to just short of the sea wall), so its kerb turns the corners of the
+	# junction and runs along both sides of the approach.
+	var inner := Geometry2D.offset_polygon(coast, -SPUR_WALL_GAP)
+	for sp: Dictionary in bridge_spurs:
+		var corridor := CityRoads._buffer(sp["pts"], SPUR_HALF)
+		for cut in Geometry2D.intersect_polygons(corridor, inner[0] if not inner.is_empty() else coast):
+			if Geometry2D.is_polygon_clockwise(cut):
+				continue
+			var merged := Geometry2D.merge_polygons(hole, cut)
+			for mp in merged:
+				if not Geometry2D.is_polygon_clockwise(mp):
+					hole = mp
+					break
 	blocks.append({"poly": coast, "holes": [hole], "district": "waterfront", "kind": "esplanade", "rot": 0.0,
 		"pivot": Vector2.ZERO, "level": NAN, "basin": Rect2()})
 	var beacon := Vector2(CBD_CENTER.x - 40, CBD_CENTER.y + 60)
@@ -555,6 +664,12 @@ func block_at(x: float, z: float) -> int:
 ## Height of what you'd stand on at (x, z): a block's pavement or the road.
 ## (Basins are water: their quay ring is the block level.)
 func ground_y(x: float, z: float) -> float:
+	if z > MAX_Z + 120.0 and SkyportIsland.contains(x, z):
+		return SkyportIsland.ground_y(x, z)
+	if Landforms.enabled:
+		var lh := Landforms.ground_y(x, z)
+		if not is_nan(lh):
+			return lh
 	if mainland != null and x < FAR_SHORE:
 		return mainland.ground_y(x, z)
 	var i := block_at(x, z)
@@ -991,6 +1106,9 @@ func _span_clear(grid: Dictionary, a: Vector2, b: Vector2, y: float, h: float, w
 ## Two lanes on every road (one each way, 3.2 m off the centre line), four
 ## on the boulevards; simplified into straight segments for the GPU traffic.
 ## Traffic lights where side streets meet the road they end on.
+var signal_centres := {}  # original pole position -> side street endpoint
+
+
 func _traffic() -> void:
 	for r in roads.roads:
 		var pts := CityRoads._simplify(r["pts"], 0.8)
@@ -1022,6 +1140,7 @@ func _traffic() -> void:
 			at.y = ground_y(p.x, p.y)
 			if block_at(p.x, p.y) >= 0 and blocks[block_at(p.x, p.y)]["kind"] in ["block", "plaza"]:
 				props.append(["traffic_light", Transform3D(Basis(Vector3.UP, yaw), at)])
+				signal_centres[at] = Vector3(end.x, ground_y(end.x, end.y), end.y)
 
 
 ## A polyline shifted sideways by `o` (+ = right of travel), mitred.
@@ -1079,6 +1198,10 @@ func props_by_chunk() -> Dictionary:
 
 func is_water(p: Vector3) -> bool:
 	var q := Vector2(p.x, p.z)
+	if SkyportIsland.contains(p.x, p.z):
+		return false  # (the third island, when a game builds it)
+	if Landforms.contains(p.x, p.z):
+		return false  # (headlands / harbour moles along the strait)
 	for w in basins:
 		if (w as Rect2).has_point(q):
 			return true
@@ -1089,14 +1212,6 @@ func is_water(p: Vector3) -> bool:
 			return true
 		return mainland != null and mainland.is_water(p)
 	return not Geometry2D.is_point_in_polygon(q, coast)
-
-
-## Sea a boat can sail on: water, and not under Harbour Point's bridge,
-## fort or wheel pier.
-func is_open_water(p: Vector3) -> bool:
-	if harbour and harbour.covers(Vector2(p.x, p.z), 8.0):
-		return false
-	return is_water(p)
 
 
 func is_park(p: Vector2) -> bool:
@@ -1784,7 +1899,11 @@ func _roof_furniture(b: Dictionary, tiers: Array, style: int, h: float, col: Col
 		var wx := rx + brng.randf_range(-tw, tw) * 0.25
 		var wz := rz + brng.randf_range(-td, td) * 0.25
 		if free.call(wx, wz):
-			props.append(["water_tower", Transform3D(Basis(Vector3.UP, brng.randf_range(0, TAU)), Vector3(wx, ry, wz))])
+			var wrot := brng.randf_range(0, TAU)   # (always drawn: later features keep their random stream)
+			# Far fewer water towers (2026-11-21: they topped every old roof):
+			# about one in five of those that used to get one, by position.
+			if hash(Vector2i(roundi(wx * 3.0), roundi(wz * 3.0))) % 100 < 20:
+				props.append(["water_tower", Transform3D(Basis(Vector3.UP, wrot), Vector3(wx, ry, wz))])
 	if h > 235.0 and tw > 16.0 and td > 16.0:
 		# Supertall crown: a slim spire, the highest anchor in the city.
 		var sp := brng.randf_range(2.5, 3.5)
@@ -1861,6 +1980,47 @@ func _kbeam(k: Dictionary, a: Vector3, b: Vector3, w: float, h: float, col: Colo
 		(kit_obbs_solid if kit_solid_only else kit_obbs).append(ob)
 
 
+## Components of a steel diaphragm and utility run below bridges and viaducts.
+## Geometry joins the existing kit, with no separate collision or draw per beam.
+func dress_deck_soffit(k: Dictionary, a: Vector3, b: Vector3, half_width: float, height: float) -> void:
+	var span := a.distance_to(b)
+	if span < 4.0:
+		return
+	var along := (b - a) / span
+	var side := Vector3(-along.z, 0.0, along.x).normalized()
+	var steel := Color(0.21, 0.24, 0.25)
+	var conduit := Color(0.31, 0.31, 0.28)
+	var chord := side * half_width * 0.76
+	var drop := Vector3.DOWN * height
+	for sign_x: float in [-1.0, 1.0]:
+		var offset := chord * sign_x + drop
+		_kbeam(k, a + offset, b + offset, 0.27, 0.30, steel, false)
+		var pipe := side * sign_x * (half_width - 0.31) + Vector3.DOWN * 0.16
+		_kbeam(k, a + pipe, b + pipe, 0.075, 0.095, conduit, false)
+	var bays := maxi(1, ceili(span / 14.0))
+	for i in bays:
+		var at := a.lerp(b, (float(i) + 0.5) / float(bays))
+		var brace := chord * (1.0 if i % 2 == 0 else -1.0)
+		_kbeam(k, at - chord + drop, at + chord + drop, 0.27, 0.28, steel, false)
+		_kbeam(k, at - brace + Vector3.DOWN * 0.09, at + brace + drop, 0.19, 0.21, steel, false)
+		for sign_x: float in [-1.0, 1.0]:
+			var bracket := side * sign_x * (half_width - 0.31)
+			_kbeam(k, at + bracket, at + bracket + Vector3.DOWN * 0.26, 0.18, 0.15, steel, false)
+
+
+## Each consecutive section shares the exact end edge with its neighbor.
+## Store the solid section for collision using the same eight corners.
+func _kdeck(k: Dictionary, a: Vector3, b: Vector3, c: Vector3, d: Vector3, depth: float, col: Color, along: Vector2) -> void:
+	if not k.has("deck_sections"):
+		k["deck_sections"] = []
+	k["deck_sections"].append([a, b, c, d, depth, col, along])
+	var hull := PackedVector3Array()
+	for p in [a, b, c, d]:
+		hull.append(p)
+		hull.append(p - Vector3.UP * depth)
+	kit_hulls.append(hull)
+
+
 ## Vertical prism over a convex polygon (x, z) from y0 to y1.
 func _kprism(k: Dictionary, pts: PackedVector2Array, y0: float, y1: float, col: Color) -> void:
 	k["prisms"].append([pts, y0, y1, col])
@@ -1931,9 +2091,15 @@ func _tower_crane(lot: Rect2, site_top: float, brng: RandomNumberGenerator) -> v
 	var counter := 16.0
 	var best := {}
 	var best_obst := INF
-	var corners := [lot.position + Vector2(2.5, 2.5), Vector2(lot.end.x - 2.5, lot.position.y + 2.5),
-		lot.end - Vector2(2.5, 2.5), Vector2(lot.position.x + 2.5, lot.end.y - 2.5)]
+	# (3.6 m in: the 6 m base stays inside the hoarding – at 2.5 m it stood
+	# half a metre out over the pavement into the kerb lane.)
+	var corners := [lot.position + Vector2(3.6, 3.6), Vector2(lot.end.x - 3.6, lot.position.y + 3.6),
+		lot.end - Vector2(3.6, 3.6), Vector2(lot.position.x + 3.6, lot.end.y - 3.6)]
 	for m in corners:
+		# (Lots are rectangles of curved blocks: a corner can lie over the
+		# street. The base never stands in a carriageway.)
+		if not support_clear(m, 4.4):
+			continue
 		for d in [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1)]:
 			# Jib pointing out of the lot (over the street), not back over the frame.
 			if (m + d * 10.0).distance_to(lot.get_center()) < m.distance_to(lot.get_center()):
@@ -1985,6 +2151,33 @@ func _tower_crane(lot: Rect2, site_top: float, brng: RandomNumberGenerator) -> v
 		"trolley": trolley, "hook": hook})
 
 
+## Masonry dress on a bridge anchor housing (they were blank 20 m stone
+## slabs standing in the waterfront plaza): a rusticated plinth, coursed
+## bands, corner pilasters, a moulded cornice and a bronze plaque with lamps.
+func _anchor_dress(x0: float, z0: float, x1: float, z1: float, y1: float) -> void:
+	var k := _kit("bridge_anchor_dress")
+	var stone := Color(0.56, 0.53, 0.48)
+	var dark := Color(0.4, 0.38, 0.35)
+	var o := 0.18
+	_ksolid(k, x0 - 0.35, z0 - 0.35, x1 + 0.35, z1 + 0.35, -0.5, 1.6, dark, false)          # plinth
+	var y := 3.2
+	while y < y1 - 2.0:
+		_ksolid(k, x0 - o * 0.5, z0 - o * 0.5, x1 + o * 0.5, z1 + o * 0.5, y, y + 0.22, dark, false)   # coursing
+		y += 2.6
+	for cx: float in [x0, x1]:
+		for cz: float in [z0, z1]:
+			_ksolid(k, cx - 0.7, cz - 0.7, cx + 0.7, cz + 0.7, 1.6, y1 - 0.8, stone, false)       # pilasters
+	_ksolid(k, x0 - 0.6, z0 - 0.6, x1 + 0.6, z1 + 0.6, y1 - 0.8, y1 - 0.2, stone.lightened(0.08), false)   # cornice
+	_ksolid(k, x0 - 0.9, z0 - 0.9, x1 + 0.9, z1 + 0.9, y1 - 0.2, y1 + 0.3, stone.lightened(0.12), false)
+	# Plaque + two lamps on each long face.
+	var cx2 := (x0 + x1) * 0.5
+	for fz: float in [z0, z1]:
+		var sgn := -1.0 if fz == z0 else 1.0
+		_ksolid(k, cx2 - 2.2, fz + sgn * 0.02, cx2 + 2.2, fz + sgn * 0.14, 3.6, 5.2, Color(0.42, 0.3, 0.16), false)
+		for lx: float in [cx2 - 4.0, cx2 + 4.0]:
+			_ksolid(k, lx - 0.18, fz + sgn * 0.02, lx + 0.18, fz + sgn * 0.5, 4.6, 5.4, Color(0.1, 0.11, 0.11), false)
+
+
 ## Suspension bridge from the waterfront to the far shore: two red towers,
 ## sagging main cables (anchor lines) and a deck to land on.
 func _bridge() -> void:
@@ -1993,11 +2186,11 @@ func _bridge() -> void:
 	var top := BRIDGE_TOWER_TOP
 	var x_east := 56.0
 	var x_west := FAR_SHORE + 14.0
-	# The deck runs on over the west anchorage to meet the approach viaduct
-	# (which starts at x_west - 16), and a little past the east landing.
-	_box(x_west - 16.5, zc - 10.0, x_east + 2.0, zc + 10.0, deck - 2.0, deck)
+	_box(x_west, zc - 10.0, x_east, zc + 10.0, deck - 2.0, deck)
+	var soffit := _kit("suspension_soffit")
+	dress_deck_soffit(soffit, Vector3(x_west, deck - 2.03, zc), Vector3(x_east, deck - 2.03, zc), 8.7, 0.92)
 	for sz: float in [-1.0, 1.0]:
-		_box(x_west - 16.5, zc + sz * 10.0, x_east, zc + sz * 8.8, deck - 2.4, deck + 0.4)  # side girders
+		_box(x_west, zc + sz * 10.0, x_east, zc + sz * 8.8, deck - 2.4, deck + 0.4)  # side girders
 	for tx: float in BRIDGE_TOWERS:
 		for sz: float in [-1.0, 1.0]:
 			_box(tx - 3.0, zc + sz * 15.0, tx + 3.0, zc + sz * 9.5, -2.0, top)
@@ -2009,18 +2202,25 @@ func _bridge() -> void:
 			_anchor(Vector3(tx, yy[0] - 0.1, zc - 9.0), Vector3(tx, yy[0] - 0.1, zc + 9.0))
 	# Cable anchor housings flank a genuinely open roadway.
 	for sz: float in [-1.0, 1.0]:
-		_add(_building([[x_east - 2.0, minf(zc + sz * 10.5, zc + sz * 15.0), x_east + 14.0,
+		var housing := _building([[x_east - 2.0, minf(zc + sz * 10.5, zc + sz * 15.0), x_east + 14.0,
 			maxf(zc + sz * 10.5, zc + sz * 15.0), -2.0, deck + 6.0]], Style.STONE,
-			Color(0.5, 0.47, 0.42), "plain"))
+			Color(0.43, 0.4, 0.36), "plain")
+		housing["ashlar"] = true
+		_add(housing)
 	CityInfrastructure.bridge_landing(self)
+	for sz: float in [-1.0, 1.0]:
+		_anchor_dress(x_east - 2.0, minf(zc + sz * 10.5, zc + sz * 15.0), x_east + 14.0, maxf(zc + sz * 10.5, zc + sz * 15.0), deck + 6.0)
 	# West anchorage: the roadway runs over it onto the approach viaduct; the
 	# cables go down into stone housings either side.
-	_add(_building([[x_west - 16.0, zc - 10.5, x_west + 2.0, zc + 10.5, -2.0, deck - 2.0]], Style.STONE,
+	# (The roadway itself is the approach viaduct's first spans, laid over the
+	# anchorage from the deck's end: the block used to stop 2 m below the
+	# road, a 16 m hole between the bridge and the viaduct.)
+	_add(_building([[x_west - 16.0, zc - 10.5, x_west + 2.0, zc + 10.5, -2.0, deck - 1.7]], Style.STONE,
 		Color(0.62, 0.58, 0.52), "plain"))
 	for sz: float in [-1.0, 1.0]:
 		_add(_building([[x_west - 16.0, minf(zc + sz * 10.5, zc + sz * 15.0), x_west + 2.0,
 			maxf(zc + sz * 10.5, zc + sz * 15.0), -2.0, deck + 3.5]], Style.STONE, Color(0.62, 0.58, 0.52), "plain"))
-	_bridge_approach(x_west - 16.0, zc, deck)
+	_bridge_approach(x_west, zc, deck)
 	# Lamps along both sides of the deck (lit at night like the streets').
 	var lx := x_east - 12.0
 	while lx > x_west:
@@ -2059,7 +2259,7 @@ func _bridge() -> void:
 ## Road height on the bridge's approach (west anchorage → Westbank Hill).
 static func approach_y(x: float) -> float:
 	var x0 := FAR_SHORE - 2.0
-	var y1 := CityTerrain.mainland_design(APPROACH_END, BRIDGE_Z) + CityTerrain.KERB
+	var y1 := CityTerrain.mainland_design(APPROACH_END, BRIDGE_Z) - 0.025
 	var t := clampf((x0 - x) / (x0 - APPROACH_END), 0.0, 1.0)
 	return lerpf(BRIDGE_DECK, y1, t * t * (3.0 - 2.0 * t))
 
@@ -2072,35 +2272,219 @@ func _bridge_approach(x0: float, zc: float, deck: float) -> void:
 	var x1 := APPROACH_END
 	var yf := func(x: float) -> float: return approach_y(x)
 	var conc := Color(0.6, 0.59, 0.56)
+	var shoulder := func(x: float, z: float) -> Vector3:
+		var blend := 1.0 - smoothstep(x1, x1 + 64.0, x)
+		var crown := CityTerrain.mainland_design(x, z) - CityTerrain.mainland_design(x, zc)
+		return Vector3(x, approach_y(x) + crown * blend, z)
 	var n := ceili((x0 - x1) / 18.0)
 	for i in n:
 		var xa := lerpf(x0, x1, float(i) / n)
 		var xb := lerpf(x0, x1, float(i + 1) / n)
-		var A := Vector3(xa + 0.2, float(yf.call(xa)), zc)
-		var B := Vector3(xb - 0.2, float(yf.call(xb)), zc)
-		_kbeam(k, A + Vector3.DOWN * 0.8, B + Vector3.DOWN * 0.8, 20.0, 1.6, Color(0.23, 0.24, 0.26))
-		_kbeam(k, A + Vector3.DOWN * 2.0, B + Vector3.DOWN * 2.0, 12.0, 1.2, conc, false)
+		var A := Vector3(xa, float(yf.call(xa)), zc)
+		var B := Vector3(xb, float(yf.call(xb)), zc)
+		_kdeck(k, shoulder.call(xa, zc + 10.0), shoulder.call(xa, zc - 10.0),
+			shoulder.call(xb, zc - 10.0), shoulder.call(xb, zc + 10.0), 1.6, Color(0.23, 0.24, 0.26), Vector2(xa, xb))
+		if xb > x1 + 55.0:
+			_kbeam(k, A + Vector3.DOWN * 2.0, B + Vector3.DOWN * 2.0, 12.0, 1.2, conc, false)
 		for sz: float in [-1.0, 1.0]:
 			var o := Vector3(0.0, 0.0, sz * 9.8)
-			_kbeam(k, A + o + Vector3.UP * 0.55, B + o + Vector3.UP * 0.55, 0.4, 1.1, conc)
-			_anchor(A + o * 1.03 + Vector3.DOWN * 1.4, B + o * 1.03 + Vector3.DOWN * 1.4)
-			# Lane lines (painted, no collision): edge lines and lane dashes.
-			_kbeam(k, A + Vector3(0, 0.01, sz * 7.6), B + Vector3(0, 0.01, sz * 7.6), 0.15, 0.02, Color(0.9, 0.9, 0.86),
-				false)
-			if i % 2 == 0:
-				_kbeam(k, A + Vector3(0, 0.01, sz * 3.8), A.lerp(B, 0.4) + Vector3(0, 0.01, sz * 3.8), 0.15, 0.02,
-					Color(0.9, 0.9, 0.86), false)
-		_kbeam(k, A + Vector3(0, 0.01, 0.0), B + Vector3(0, 0.01, 0.0), 0.3, 0.02, Color(0.92, 0.78, 0.25), false)
+			if xb > x1 + 55.0:
+				_kbeam(k, A + o + Vector3.UP * 0.55, B + o + Vector3.UP * 0.55, 0.4, 1.1, conc)
+				_anchor(A + o * 1.03 + Vector3.DOWN * 1.4, B + o * 1.03 + Vector3.DOWN * 1.4)
+	_approach_piers = [x0, zc]
+
+
+var _approach_piers: Array = []
+
+
+## The approach viaduct's piers, once Westbank's streets exist (they run
+## under it): twin columns every ~40 m, each bent slid along the deck (up
+## to 16 m, longer spans) until both columns stand clear of every
+## carriageway and junction mouth by a metre – no column in a lane.
+func _bridge_approach_piers() -> void:
+	if _approach_piers.is_empty():
+		return
+	var x0: float = _approach_piers[0]
+	var zc: float = _approach_piers[1]
+	var k := _kit("bridge_approach")
+	var conc := Color(0.6, 0.59, 0.56)
+	var x1 := APPROACH_END
 	var x := x0 - 30.0
 	while x > x1 + 30.0:
-		var y := float(yf.call(x)) - 2.6
-		var g := CityTerrain.mainland_design(x, zc) - 0.5
-		if y - g > 2.0:
-			for sz: float in [-1.0, 1.0]:
-				_kbeam(k, Vector3(x, g, zc + sz * 5.5), Vector3(x, y, zc + sz * 5.5), 1.8, 1.8, conc)
-			_kbeam(k, Vector3(x, y + 0.3, zc - 8.0), Vector3(x, y + 0.3, zc + 8.0), 1.6, 1.2, conc)
+		var at := NAN
+		for dx: float in [0.0, -4.0, 4.0, -8.0, 8.0, -12.0, 12.0, -16.0, 16.0]:
+			var xx := x + dx
+			if xx > x0 - 12.0 or xx < x1 + 20.0:
+				continue
+			if support_clear(Vector2(xx, zc - 5.5), 1.3) and support_clear(Vector2(xx, zc + 5.5), 1.3):
+				at = xx
+				break
+		if not is_nan(at):
+			var y := approach_y(at) - 2.6
+			var g := CityTerrain.mainland_design(at, zc) - 0.5
+			if y - g > 2.0:
+				for sz: float in [-1.0, 1.0]:
+					_kbeam(k, Vector3(at, g, zc + sz * 5.5), Vector3(at, y, zc + sz * 5.5), 1.8, 1.8, conc)
+				_kbeam(k, Vector3(at, y + 0.3, zc - 8.0), Vector3(at, y + 0.3, zc + 8.0), 1.6, 1.2, conc)
 		x -= 40.0
 
 
+## Can a support (column, footing) of radius r stand at p? Clear of every
+## carriageway by a metre (kerb, wing mirrors), outside junction mouths and
+## roundabouts – on either shore (Westbank's own street field west of the
+## strait). Used by every bridge, viaduct and rail pier generator.
+func support_clear(p: Vector2, r: float) -> bool:
+	var L: CityLayout = self
+	if not is_mainland and mainland != null and p.x < FAR_SHORE:
+		L = mainland
+	if L.roads == null or L.roads.field.is_empty():
+		return true
+	var fr: Rect2 = L.roads.field_rect
+	if not fr.has_point(p):
+		return true
+	var pts: Array[Vector2] = [p]
+	for i in 8:
+		var a := i * TAU / 8.0
+		pts.append(p + Vector2(cos(a), sin(a)) * r)
+	for q: Vector2 in pts:
+		var f := L.roads.field_at(q)
+		if absf(f.x) < absf(f.y) + 1.0:
+			return false
+		if f.w < 2.0 and absf(f.x) < absf(f.y) + 4.0:
+			return false   # (a junction mouth: turning cars sweep the corner)
+	for rb in L.roads.roundabouts:
+		if p.distance_to(rb["c"]) < float(rb["r"]) + float(rb["w"]) * 0.5 + 1.0 + r:
+			return false
+	return true
 
 
+# ------------------------------------------------------- district character
+## The skyline by quarter, seen from the air: the CBD's towers and midtown's
+## commercial blocks stand as generated; the old town (georgian) comes down
+## to mansion blocks with the odd civic tower, the docks to lofts and
+## sheds, the strait-side waterfront to mid-rise flats – so the core reads
+## as a downtown rising out of lower, different districts instead of one
+## field of towers. Runs after Apartments/Premises have chosen their
+## buildings with the old heights (claimed buildings, "apt", are never
+## touched, nor anything carrying or carried by another building, so every
+## unit, home and id stays as it was) and only ever lowers, so nothing new
+## can meet the rail line, a sky bridge or a neighbour. What stood on a
+## lowered roof (roof huts, plant, water towers, antennas, spires, signs)
+## comes down with it. Own random stream per building (position-seeded).
+const CHARACTER := {
+	# district: [[share, min top, max top], ...] (m above the street)
+	"georgian": [[0.62, 18.0, 34.0], [0.3, 34.0, 56.0], [0.08, 60.0, 90.0]],
+	"docks": [[0.65, 14.0, 28.0], [0.3, 28.0, 42.0], [0.05, 58.0, 80.0]],
+	"waterfront": [[0.35, 28.0, 48.0], [0.45, 48.0, 82.0], [0.2, 86.0, 120.0]],
+}
+
+
+func _district_character() -> void:
+	if is_mainland:
+		return
+	var moved := 0
+	var tops: Array = []   # [b, world AABB of the top tier, old roof y, dy]
+	for b: Dictionary in buildings:
+		if b["kind"] != "normal" or b.has("apt") or b.has("roof_blocked"):
+			continue
+		var base := BuildingMesher.base_of(b)
+		var tiers: Array = b["tiers"]
+		if absf(float(tiers[0][4]) - base) > 0.05:
+			continue  # (stands on another building: a twin tower, a campanile)
+		var c := base_center(b)
+		var dist := district(c.x, c.y)
+		if not CHARACTER.has(dist) or c.distance_to(AdScreens.DISTRICT) < AdScreens.DISTRICT_R + 40.0:
+			continue
+		var top: float = float(tiers[-1][5]) - base
+		var crng := RandomNumberGenerator.new()
+		crng.seed = hash(Vector2i(int(c.x * 4.0), int(c.y * 4.0))) ^ 0x2c1d
+		var x := crng.randf()
+		var want := top
+		for band: Array in CHARACTER[dist]:
+			x -= float(band[0])
+			if x < 0.0:
+				want = crng.randf_range(float(band[1]), float(band[2]))
+				break
+		if want >= top - 2.0:
+			continue
+		# Rooftop spawns (CityWorld.rooftop_spawns: 50–150 m roofs with an
+		# 18 m top) stay exactly as they were – the shared city's spawn pool
+		# and its order must not change – and no roof is brought down into
+		# that band (it would join the pool).
+		var tw := float(tiers[-1][2]) - float(tiers[-1][0])
+		var td := float(tiers[-1][3]) - float(tiers[-1][1])
+		var wide := tw >= 18.0 and td >= 18.0
+		if wide and top >= 50.0 and top <= 150.0:
+			continue
+		if wide and want >= 50.0:
+			want = crng.randf_range(38.0, 48.0)
+		var k := want / top
+		var ry_old := BuildingMesher.roof_y(b)
+		var t5_old := float(tiers[-1][5])
+		for t: Array in tiers:
+			t[4] = base + (float(t[4]) - base) * k
+			t[5] = base + (float(t[5]) - base) * k
+		b.erase("_crown")
+		b.erase("_features")
+		# Lower, the old style may no longer fit the quarter: lofts and
+		# flats are masonry, not curtain glass.
+		if want < 60.0 and int(b["style"]) in [Style.GLASS, Style.DARK_GLASS]:
+			var ns: int = [Style.BRICK, Style.MODERN, Style.SANDSTONE][crng.randi() % 3] if dist != "docks" \
+				else [Style.BRICK, Style.BRICK, Style.WAREHOUSE][crng.randi() % 3]
+			b["style"] = ns
+			var cols: Array = STYLE_COLORS[ns]
+			b["color"] = (cols[crng.randi() % cols.size()] as Color).lightened(crng.randf_range(-0.05, 0.05))
+		var dy := BuildingMesher.roof_y(b) - ry_old
+		var tt: Array = tiers[-1]
+		tops.append([b, Rect2(float(tt[0]), float(tt[1]), float(tt[2]) - float(tt[0]), float(tt[3]) - float(tt[1])), t5_old, dy])
+		moved += 1
+	if tops.is_empty():
+		return
+	# Bring down what stood on each lowered roof: props, roof structures
+	# (huts, spires, sign frames) and swing anchors over its top tier.
+	# (A coarse grid so each lookup only tries the roofs nearby.)
+	var grid := {}
+	for e: Array in tops:
+		var b: Dictionary = e[0]
+		var cc := base_center(b)
+		var key := Vector2i(floori(cc.x / 64.0), floori(cc.y / 64.0))
+		if not grid.has(key):
+			grid[key] = []
+		grid[key].append(e)
+	var near_roof := func(p: Vector3) -> Array:
+		var k0 := Vector2i(floori(p.x / 64.0), floori(p.z / 64.0))
+		for dx in range(-1, 2):
+			for dz in range(-1, 2):
+				for e: Array in grid.get(k0 + Vector2i(dx, dz), []):
+					var b: Dictionary = e[0]
+					var q := p if float(b.get("rot", 0.0)) == 0.0 else bxf(b).affine_inverse() * p
+					if (e[1] as Rect2).grow(0.5).has_point(Vector2(q.x, q.z)) and q.y > float(e[2]) - 0.6:
+						return e
+		return []
+	for i in props.size():
+		var xf: Transform3D = props[i][1]
+		var e: Array = near_roof.call(xf.origin)
+		if not e.is_empty():
+			props[i][1] = xf.translated(Vector3(0.0, float(e[3]), 0.0))
+	for b2: Dictionary in buildings:
+		if not String(b2["kind"]) in ["structure", "spire", "sign", "frame"]:
+			continue
+		var t0: Array = b2["tiers"][0]
+		var p := Vector3((float(t0[0]) + float(t0[2])) * 0.5, float(t0[4]), (float(t0[1]) + float(t0[3])) * 0.5)
+		if float(b2.get("rot", 0.0)) != 0.0:
+			p = bxf(b2) * p
+		var e: Array = near_roof.call(p)
+		if e.is_empty():
+			continue
+		for t: Array in b2["tiers"]:
+			t[4] = float(t[4]) + float(e[3])
+			t[5] = float(t[5]) + float(e[3])
+		if b2.has("roof"):
+			b2["roof"] = float(b2["roof"]) + float(e[3])
+	for i in anchor_lines.size():
+		var a: Vector3 = anchor_lines[i][0]
+		var e: Array = near_roof.call(a)
+		if not e.is_empty():
+			var d := Vector3(0.0, float(e[3]), 0.0)
+			anchor_lines[i] = [anchor_lines[i][0] + d, anchor_lines[i][1] + d]
+	district_lowered = moved

@@ -18,8 +18,8 @@ extends Control
 ## with kind "token", "ring", "next" (the next ring/goal), "job" / "crime"
 ## (contract offers) or "poi".
 
-const BOUNDS := Rect2(-1180.0, -720.0, 2260.0, 1420.0)  # world x/z covered by the texture
-const M_PER_PX := 1.5
+const BOUNDS := Rect2(-1180.0, -720.0, 2260.0, 3620.0)  # world x/z covered by the texture (to Skyport Island in the south)
+const M_PER_PX := 2.0
 const R_SLOW := 140.0    # m shown from the centre to the rim, slow
 const R_FAST := 260.0    # ... flat out
 const MAX_MARKERS := 24
@@ -294,18 +294,30 @@ class MapPainter:
 					for v: Vector3 in (ln["pts"] as PackedVector3Array):
 						p2.append(Vector2(v.x, v.z))
 					_line(p2, 3.0, RAIL)
-			if L.harbour:
-				var hp: HarbourPoint = L.harbour
-				_line(PackedVector2Array([hp.base, hp.fort]), 13.0, Color(0.1, 0.1, 0.11))
-				_line(PackedVector2Array([hp.base, hp.fort]), 9.0, Color(0.62, 0.66, 0.7))
-				var circ := PackedVector2Array()
-				for i in 33:
-					circ.append(hp.fort + Vector2(cos(TAU * i / 32.0), sin(TAU * i / 32.0)) * HarbourPoint.FORT_R)
-				_poly(circ, Color(0.66, 0.62, 0.55))
-				_line(circ, 3.0, Color(0.45, 0.42, 0.37))
-			if L.expressway:
-				_line(L.expressway.line, 13.0, Color(0.1, 0.1, 0.11))
-				_line(L.expressway.line, 9.0, Color(0.95, 0.72, 0.3))
+		# The strait's landforms (headlands, beaches, the harbour mole).
+		if Landforms.enabled:
+			for f: Dictionary in Landforms.forms(layout):
+				var fp: PackedVector2Array = f["poly"]
+				if fp.size() >= 3:
+					_poly(fp, PARK.lerp(SHORE, 0.5))
+		# Skyport Island (south across the strait): its coast and its roads,
+		# the bridges included (the same lanes the police drive).
+		if SkyportIsland.enabled:
+			var o := SkyportIsland.outline()
+			if o.size() >= 3:
+				var wo := PackedVector2Array()
+				for v in o:
+					var q := SkyportIsland.w(Vector3(v.x, 0.0, v.y))
+					wo.append(Vector2(q.x, q.z))
+				_poly(wo, SHORE)
+				var inner2 := Geometry2D.offset_polygon(wo, -10.0)
+				if not inner2.is_empty():
+					_poly(inner2[0], BLOCK)
+			for ln: Dictionary in SkyportIsland.lanes(layout, 8.0):
+				var p2 := PackedVector2Array()
+				for v: Vector3 in (ln["pts"] as PackedVector3Array):
+					p2.append(Vector2(v.x, v.z))
+				_line(p2, 9.0, ROAD)
 		# The suspension bridge and its approach onto Westbank.
 		var z := CityLayout.BRIDGE_Z
 		_line(PackedVector2Array([Vector2(56.0, z), Vector2(CityLayout.APPROACH_END, z)]), 20.0, BRIDGE.darkened(0.2))
