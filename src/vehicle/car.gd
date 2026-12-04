@@ -926,6 +926,17 @@ func _integrate(state: PhysicsDirectBodyState3D) -> void:
 		# Ground contacts under the wheels aren't impacts.
 		if n.dot(state.transform.basis.y) > 0.75:
 			continue
+		# Nor is the nose scuffing a kerb bevel or a ramp's foot while the
+		# car pitches over it (a contact facing mostly up): a bump, not a
+		# wall. A hard nose-first landing (> 8 m/s) still counts.
+		if n.dot(Vector3.UP) > 0.7 and j / mass < 8.0:
+			continue
+		# Knocked-flying street furniture and trees (Destructibles' light
+		# rigid bodies) cost speed, never bodywork: NEVER STOP's rule that
+		# smashing through the street is free. (WorldState's contact filter
+		# stopped them counting as steps, which turned them into crashes.)
+		if other is RigidBody3D and not (other is Car) and (other as RigidBody3D).mass < 400.0:
+			continue
 		_impacts.append([j / mass, at, n, other])
 
 

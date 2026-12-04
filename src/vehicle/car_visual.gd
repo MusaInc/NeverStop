@@ -911,6 +911,19 @@ func _process(dt: float) -> void:
 static var _dent_frame := -1
 
 
+## Fade the whole car out (0 = solid .. 1 = gone) when the chase camera's
+## lens is inside or right against it.
+var _lens_fade := 0.0
+
+
+func set_lens_fade(f: float) -> void:
+	if absf(f - _lens_fade) < 0.01 and not (f == 0.0 and _lens_fade != 0.0):
+		return
+	_lens_fade = f
+	for gi in find_children("*", "GeometryInstance3D", true, false):
+		(gi as GeometryInstance3D).transparency = clampf(f * 0.92, 0.0, 0.92) if f < 0.999 else 1.0
+
+
 func dent(world_at: Vector3, dir: Vector3, amount: float, radius := 0.9) -> void:
 	if body == null or body.mesh == null or _dent_cooldown > 0.0:
 		return

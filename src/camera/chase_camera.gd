@@ -40,6 +40,11 @@ var _query := PhysicsShapeQueryParameters3D.new()
 var _sphere := SphereShape3D.new()
 var _ray := PhysicsRayQueryParameters3D.new()
 var _accel_offset := 0.0
+## Cars round the lens (a police car rammed up behind you): faded out so
+## the screen is never the inside of a roof. [CarVisual, fade 0..1].
+var _faded := {}
+var _near_q := PhysicsShapeQueryParameters3D.new()
+var _near_sphere := SphereShape3D.new()
 var _prev_speed := 0.0
 
 
@@ -211,6 +216,7 @@ func _chase(dt: float) -> void:
 	global_position = lens
 	if lens.distance_to(_look) > 0.1:
 		look_at(_look, Vector3.UP)
+	_lens_fade(space, car, dt)
 	# FOV: speed and nitro.
 	_fov_kick = move_toward(_fov_kick, 0.0, dt * 14.0)
 	var nitro_fov := 6.0 if (car.nitro and car.nitro_amount > 0.0) else 0.0
@@ -304,3 +310,28 @@ static func _slerp_flat(a: Vector3, b: Vector3, t: float) -> Vector3:
 	var bb := atan2(b.x, b.z)
 	var r := lerp_angle(aa, bb, t)
 	return Vector3(sin(r), 0.0, cos(r))
+
+
+func _lens_fade(space: PhysicsDirectSpaceState3D, car: Car, dt: float) -> void:
+	_near_sphere.radius = 2.2
+	_near_q.shape = _near_sphere
+	_near_q.transform = Transform3D(Basis(), global_position)
+	_near_q.collision_mask = 1 << 2      # vehicles
+	_near_q.exclude = [car.get_rid()]
+	var want := {}
+	for h in space.intersect_shape(_near_q, 6):
+		var c = h["collider"]
+		if c is Car and (c as Car).visual is CarVisual:
+			want[(c as Car).visual] = true
+	for v in want:
+		if not _faded.has(v):
+			_faded[v] = 0.0
+	for v in _faded.keys():
+		if not is_instance_valid(v):
+			_faded.erase(v)
+			continue
+		var f: float = move_toward(_faded[v], 1.0 if want.has(v) else 0.0, dt * 6.0)
+		_faded[v] = f
+		(v as CarVisual).set_lens_fade(f)
+		if f <= 0.0 and not want.has(v):
+			_faded.erase(v)
