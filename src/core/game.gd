@@ -369,6 +369,7 @@ func spawn_player(id: String) -> void:
 	camera.set_target(player, true)
 	player.impact.connect(_on_player_impact)
 	player.part_lost.connect(_on_part_lost)
+	player.damaged.connect(_on_player_damaged)
 	player.splashed.connect(_on_player_splash)
 	player.landed.connect(func(a, v):
 		if score:
@@ -965,6 +966,35 @@ func _on_part_lost(part: String, _at: Vector3, _n: Vector3) -> void:
 	if audio:
 		audio.play("panel_off", -1.0, randf_range(0.9, 1.1))
 	camera.shake(0.25)
+
+
+## Localised damage on your car (WorldState's damage model): heard, felt
+## and named once – glass that gives way, a lamp, a blown tyre, a boiling
+## engine. Scrapes and cracks that don't break anything stay quiet here.
+func _on_player_damaged(kind: String, what: Variant, at: Vector3) -> void:
+	if state != State.PLAYING:
+		return
+	match kind:
+		"glass":
+			var g: Array = what
+			if float(g[1]) >= 1.0:
+				if audio:
+					audio.play_at("glass", at, -4.0)
+				Settings.haptic(30, 0.45)
+		"lamp":
+			if audio:
+				audio.play_at("glass", at, -14.0)
+		"tyre":
+			if audio:
+				audio.play("tyre_pop", -2.0)
+			if hud:
+				hud.notice("TYRE BLOWN")
+			camera.shake(0.3)
+			Settings.haptic(70, 0.85)
+		"overheat":
+			if hud:
+				hud.notice("ENGINE OVERHEATING")
+			Settings.haptic(40, 0.4)
 
 
 func _on_repaired(_at: Vector3) -> void:

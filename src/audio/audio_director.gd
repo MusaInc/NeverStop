@@ -12,7 +12,12 @@ extends Node
 ##    nitro, chimes for score events, the BUSTED sting. 3-D one-shots for
 ##    crashes between other cars near the camera.
 ##  * Music: a pulse bed and an intensity stem crossfaded by heat.
-## Buses: Music and SFX (Settings volumes), a limiter on Master.
+##  * Next-gen pass (2026-12-04): a torque-cut dip on every upshift, a rough
+##    wavering note as the engine takes damage or boils, tyre hiss on wet
+##    roads, and a reverb send that opens under viaducts, the expressway
+##    and between tall buildings (one upward ray, 5 times a second).
+## Buses: Music, SFX (Settings volumes) and Room (reverb, fed from SFX by
+## the engine/tyre layer), a limiter on Master.
 
 const DIR := "res://assets/audio/"
 const ENGINE_OF := {"kestrel": "i4", "marlin": "v6", "brute": "v8", "vanta": "f6", "halcyon": "v10", "warden": "diesel",
@@ -46,6 +51,12 @@ var _intensity := 0.0
 var _peak := 0.0
 var _menu_mix := 1.0
 var menu_mode := true
+var _shift_dip := 0.0          # 0..1, eased out after an upshift
+var _t := 0.0
+var _room := 0.0               # 0 open sky .. 1 enclosed (under a deck / canyon)
+var _room_t := 0.0
+var _room_fx: AudioEffectReverb
+var _ray := PhysicsRayQueryParameters3D.new()
 
 
 func _ready() -> void:
@@ -59,6 +70,15 @@ func _ready() -> void:
 		p.volume_db = -80.0
 		p.play()
 		_loops[k] = p
+	# Wet roads: the scrub loop pitched up into a hiss.
+	var wh := _player("SFX")
+	wh.stream = _loop("tyre_scrub")
+	wh.volume_db = -80.0
+	wh.play()
+	_loops["wet_hiss"] = wh
+	# The engine also feeds the Room bus (reverb) so it rings under decks.
+	_eng_lo.bus = "Room"
+	_eng_hi.bus = "Room"
 	for i in 10:
 		_pool.append(_player("SFX"))
 	for i in SIRENS:
@@ -128,6 +148,21 @@ func _buses() -> void:
 		comp.threshold = -14.0
 		comp.ratio = 3.0
 		AudioServer.add_bus_effect(AudioServer.get_bus_index("SFX"), comp)
+	if AudioServer.get_bus_index("Room") < 0:
+		AudioServer.add_bus()
+		var ri := AudioServer.bus_count - 1
+		AudioServer.set_bus_name(ri, "Room")
+		AudioServer.set_bus_send(ri, "SFX")
+		var rv := AudioEffectReverb.new()
+		rv.room_size = 0.55
+		rv.damping = 0.55
+		rv.spread = 0.8
+		rv.dry = 1.0
+		rv.wet = 0.0
+		rv.predelay_msec = 35.0
+		AudioServer.add_bus_effect(ri, rv)
+	var room_i := AudioServer.get_bus_index("Room")
+	_room_fx = AudioServer.get_bus_effect(room_i, 0) as AudioEffectReverb
 
 
 func _volumes() -> void:
@@ -235,19 +270,30 @@ func _process(dt: float) -> void:
 		return
 	var paused := get_tree().paused
 	var k := 1.0 - exp(-10.0 * dt)
+	_t += dt
 	# Engine.
 	var rpm := player.rpm
 	var thr := player.throttle
 	var hi_mix := smoothstep(0.35, 0.85, rpm)
 	var base := lerpf(-9.0, -2.0, thr) if not paused else -40.0
-	_eng_lo.pitch_scale = lerpf(0.75, 2.2, rpm) if rpm < 0.7 else lerpf(1.9, 2.4, (rpm - 0.7) / 0.3)
-	_eng_hi.pitch_scale = lerpf(0.45, 1.05, rpm)
+	# Upshift: the torque cut – a short dip in level and pitch, then back on.
+	_shift_dip = move_toward(_shift_dip, 0.0, dt * 7.0)
+	base -= 7.0 * _shift_dip
+	# A hurt engine runs rough: an uneven waver in pitch that grows with the
+	# damage, worst when it boils.
+	var hurt := clampf((1.0 - player.engine) * 1.4 + (0.6 if player.overheated else 0.0) + (1.0 - player.health) * 0.35, 0.0, 1.0)
+	var rough := 1.0 + hurt * (0.022 * sin(_t * 23.0) + 0.014 * sin(_t * 61.0 + 1.3))
+	var dip_p := 1.0 - 0.06 * _shift_dip
+	_eng_lo.pitch_scale = (lerpf(0.75, 2.2, rpm) if rpm < 0.7 else lerpf(1.9, 2.4, (rpm - 0.7) / 0.3)) * rough * dip_p
+	_eng_hi.pitch_scale = lerpf(0.45, 1.05, rpm) * rough * dip_p
 	_eng_lo.volume_db = lerpf(_eng_lo.volume_db, base + linear_to_db(maxf(1.0 - hi_mix, 0.02)), k)
 	_eng_hi.volume_db = lerpf(_eng_hi.volume_db, base + linear_to_db(maxf(hi_mix, 0.02)), k)
 	if player.gear != _gear:
 		if player.gear > _gear and thr > 0.5:
 			play("gear", -8.0, randf_range(0.95, 1.05))
+			_shift_dip = 1.0
 		_gear = player.gear
+	_update_room(dt)
 	if player.nitro and player.nitro_amount > 0.0 and not _nitro_was and float(player.spec.get("nitro", 0.0)) > 0.0:
 		play("nitro", -3.0)
 	_nitro_was = player.nitro
@@ -260,6 +306,9 @@ func _process(dt: float) -> void:
 	_set_loop("tyre_scrub", -80.0 if paused or slip < 0.15 else lerpf(-24.0, -10.0, slip), k)
 	_set_loop("wind", -80.0 if paused else lerpf(-40.0, -6.0, clampf(sp / 60.0, 0.0, 1.0)), k, lerpf(0.8, 1.3, clampf(sp / 60.0, 0.0, 1.0)))
 	_set_loop("scrape", -80.0 if paused or player.scraping < 0.1 or sp < 3.0 else lerpf(-16.0, -4.0, player.scraping), k * 2.0)
+	var wet := clampf(CarVisual.visible_wetness, 0.0, 1.0)
+	_set_loop("wet_hiss", -80.0 if paused or wet < 0.05 or sp < 2.0 else lerpf(-34.0, -13.0, clampf(sp / 40.0, 0.0, 1.0)) + linear_to_db(wet),
+		k, lerpf(1.35, 1.9, clampf(sp / 50.0, 0.0, 1.0)))
 	_set_loop("city_ambience", -14.0 if not paused else -30.0, k)
 	_police_audio()
 	# Music: heat drives the intensity stem.
@@ -334,3 +383,34 @@ func _police_audio() -> void:
 			_heli.play()
 	elif _heli.playing:
 		_heli.stop()
+
+
+## Enclosure: is there a deck, viaduct or overhang right above the car, or
+## are we in a canyon of tall buildings? Feeds the Room reverb's wet level.
+func _update_room(dt: float) -> void:
+	_room_t -= dt
+	if _room_t <= 0.0 and player.is_inside_tree():
+		_room_t = 0.2
+		var space := player.get_world_3d().direct_space_state
+		var p := player.global_position + Vector3.UP * 2.2
+		var want := 0.0
+		_ray.from = p
+		_ray.to = p + Vector3.UP * 22.0
+		_ray.collision_mask = 1 | 2 | 8   # world, buildings, street decks
+		_ray.exclude = [player.get_rid()]
+		var hit := space.intersect_ray(_ray)
+		if not hit.is_empty():
+			want = lerpf(1.0, 0.55, clampf((float(hit["position"].y) - p.y) / 22.0, 0.0, 1.0))
+		else:
+			# Walls close on both sides: a street canyon rings a little.
+			var walls := 0
+			for side: Vector3 in [player.global_basis.x, -player.global_basis.x]:
+				_ray.to = p + side * 18.0
+				if not space.intersect_ray(_ray).is_empty():
+					walls += 1
+			want = 0.3 if walls == 2 else 0.0
+		_room = want if _room_fx == null else _room
+		if _room_fx:
+			_room = lerpf(_room, want, 0.5)
+	if _room_fx:
+		_room_fx.wet = lerpf(_room_fx.wet, 0.32 * _room, 1.0 - exp(-4.0 * dt))

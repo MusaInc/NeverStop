@@ -461,10 +461,14 @@ func _draw_speed(s: Rect2, vp: Vector2) -> void:
 		lbl = "%s · %d PANEL%s OFF" % [lbl, lost, "" if lost == 1 else "S"]
 	if player.puncture > 0.0:
 		lbl = "TYRES SHREDDED"
-	if player.health < 0.995 or lost > 0 or player.puncture > 0.0:
+	elif Array(player.tyre).max() >= 1.0:
+		lbl = "TYRE BLOWN"
+	elif player.overheated:
+		lbl = "OVERHEATING"
+	if player.health < 0.995 or lost > 0 or player.puncture > 0.0 or player.mech_damage() > 0.08:
 		UiStyle.text(self, Vector2(bx, bar_y - 6), lbl, 10, Color(hcol, 0.8), "bold")
 	_draw_car_diagram(Vector2(cx - 112, by - 74))
-	if repairs and repairs.active and (player.health < 0.9 or lost > 0 or player.puncture > 0.0):
+	if repairs and repairs.active and (player.health < 0.9 or lost > 0 or player.puncture > 0.0 or player.mech_damage() > 0.08):
 		var rp := repairs.nearest(player.global_position)
 		if rp != Vector3.INF:
 			var dist := player.global_position.distance_to(rp)
