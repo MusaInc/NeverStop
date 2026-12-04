@@ -323,6 +323,17 @@ func _materials() -> void:
 		building_mat.set_shader_parameter("has_graffiti", true)
 	ground_mat = ShaderMaterial.new()
 	ground_mat.shader = load("res://src/world/shaders/ground.gdshader")
+	# Packed PBR surface detail from WorldState (assets/textures/pbr/SOURCES.md):
+	# R luminance, GB normal, A roughness.
+	ground_mat.set_shader_parameter("asph_tex", load("res://assets/textures/pbr/street_asphalt_scan.png"))
+	ground_mat.set_shader_parameter("pave_tex", load("res://assets/textures/pbr/pavement_concrete_scan.png"))
+	ground_mat.set_shader_parameter("pbr_on", true)
+	building_mat.set_shader_parameter("asph_tex", load("res://assets/textures/pbr/street_asphalt_scan.png"))
+	building_mat.set_shader_parameter("pbr_on", true)
+	building_mat.set_shader_parameter("wall_tex", load("res://assets/textures/pbr/concrete_wall_008.png"))
+	building_mat.set_shader_parameter("brick_tex", load("res://assets/textures/pbr/codex_brick.png"))
+	building_mat.set_shader_parameter("metal_tex", load("res://assets/textures/pbr/metal_plate_02.png"))
+	building_mat.set_shader_parameter("struct_tex", load("res://assets/textures/pbr/codex_concrete.png"))
 	water_mat = ShaderMaterial.new()
 	water_mat.shader = load("res://src/world/shaders/water.gdshader")
 
