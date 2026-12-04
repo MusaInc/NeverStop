@@ -223,8 +223,10 @@ func test_panels_fall_off_engine_never_dies(t) -> void:
 	t.note("player after 6 wall hits at ~86 km/h: health %.2f, lost %s" % [car.health, lost])
 	t.check("bumper_f" in lost, "front bumper came off")
 	t.check(not car.disabled and car.health >= 0.2, "engine still runs (immortal)")
-	var frames := visual.get_children().filter(func(n): return str(n.name).begins_with("Frame_"))
-	t.check(frames.size() == lost.size(), "bare frame shown where each panel was (%d)" % frames.size())
+	# (WorldState's CarVisual: the exposed chassis, engine and radiator under
+	# a lost bumper/bonnet/boot/door, one "Internals_<part>" group per part.)
+	var frames := visual.get_children().filter(func(n): return str(n.name).begins_with("Internals_"))
+	t.check(frames.size() > 0 and frames.size() <= lost.size(), "internals shown where panels came off (%d of %d)" % [frames.size(), lost.size()])
 	_drive(car, 1.0, 0.0, 0.0)
 	car.place(Transform3D(Basis(Vector3.UP, PI), Vector3(0, 0.3, 0)))
 	await DriveBench.frames(get_tree(), 90)

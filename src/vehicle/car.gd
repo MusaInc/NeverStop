@@ -29,6 +29,11 @@ signal wrecked
 signal part_lost(part: String, at: Vector3, normal: Vector3)
 signal repaired
 signal splashed(at: Vector3, speed: float)
+## A localised damage event (CarVisual and the game's feedback listen):
+## kind = "glass" (what = front/rear/left/right, crack 0..1, 1 = shattered),
+## "lamp" (head_l/head_r/tail_l/tail_r broken), "tyre" (wheel index),
+## "susp" (wheel index), "overheat", "breakdown", "scrape" (side), "roof".
+signal damaged(kind: String, what: Variant, at: Vector3)
 
 ## Body panels that can come off, and the impact side that wears each one.
 ## (Plates only exist with Workshop armour plating; they take the hit first.)
@@ -56,14 +61,22 @@ const DRIFT_PATH := 1.25
 var spec: Dictionary
 ## Controls, set every frame by the driver (player input or an AI brain).
 var throttle := 0.0   # 0..1
-var brake := 0.0      # 0..1 (held at a standstill = reverse)
+var brake := 0.0      # 0..1
+var reverse_enabled := true
 var steer := 0.0      # -1 left .. +1 right
 var handbrake := false
+var power_slide := 0.0  # 0..1 progressive rear slip from the drive pad
 var nitro := false
+## Kickdown: the gearbox drops a gear for full-throttle overtaking (City
+## Empire's drive pad, slide up). More pull through the mid range, no boost
+## past the car's top speed and nothing like NOS. Off everywhere else.
+var kickdown := false
 ## Driver: "player", "police", "civilian" (affects damage scale and scoring).
 var role := "player"
 
 # --- state (read by camera, audio, HUD, AI) ---
+var reverse_gear := false
+var brake_lamps := false
 var forward_speed := 0.0       # m/s along the body's forward axis
 var speed := 0.0               # |velocity| m/s
 var drift_angle := 0.0         # rad, signed slip of the body's velocity vs heading
@@ -82,6 +95,7 @@ var stuck_time := 0.0
 var upside_time := 0.0
 var steer_angle := 0.0
 var last_impact_time := -10.0
+var last_impact_strength := 0.0
 var grip_loss := 0.0           # seconds of reduced grip after a heavy hit
 var puncture := 0.0            # 1 = tyres shredded by a spike strip
 var climbed_kerb := 0.0        # > 0 just after hopping a kerb/ledge (camera, audio)
@@ -89,6 +103,28 @@ var climbed_kerb := 0.0        # > 0 just after hopping a kerb/ledge (camera, au
 var parts := {}
 ## The player's engine never dies: damage slows the car, never stops it.
 var immortal := false
+# --- localised damage (vehicle damage overhaul 2026-11-25) ---------------
+## Per wheel FL, FR, RL, RR: 0 sound .. 1 flat / collapsed.
+var tyre := PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+var susp := PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+## Engine 1 healthy .. 0 seized; coolant 1 full .. 0 dry; temp 0 cold .. 1 boiling.
+var engine := 1.0
+var coolant := 1.0
+var temp := 0.0
+var overheated := false        # boiling: limp power until it cools down
+## Glazing: crack level per pane group (>= 1 shattered).
+var glass := {"front": 0.0, "rear": 0.0, "left": 0.0, "right": 0.0}
+## Lamps that still work.
+var lamps_ok := {"head_l": true, "head_r": true, "tail_l": true, "tail_r": true}
+## Paint scratches / bare metal per side 0..1, and the colour scraped onto
+## each side by the other car (paint transfer).
+var scuff := {"front": 0.0, "rear": 0.0, "left": 0.0, "right": 0.0}
+var transfer := {}             # side -> Color
+var roof := 0.0                # roof crush from rollovers 0..1
+var impact_kind := ""          # last: parking / scrape / crash / heavy / rollover
+var _hits_near: Array = []     # [time, side] recent impacts (repeated-hit escalation)
+var _scrape_t := 0.0
+var _scrapes: Array = []       # low, sliding contacts this step: [at, other]
 var last_hit_by: Car            # who hit us last (for kill credit)
 var jump_cd := 0.0              # hydraulics cooldown (Workshop)
 
@@ -100,12 +136,17 @@ var _contact: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector
 var _normal: Array[Vector3] = [Vector3.UP, Vector3.UP, Vector3.UP, Vector3.UP]
 var _hit: Array[bool] = [false, false, false, false]
 var wheel_spin: PackedFloat32Array = [0.0, 0.0, 0.0, 0.0]
+var _wheel_omega: PackedFloat32Array = [0.0, 0.0, 0.0, 0.0]
 var wheel_comp_visual: PackedFloat32Array = [0.0, 0.0, 0.0, 0.0]
+var body_pitch := 0.0            # rad, visual weight-transfer pitch (dive < 0, squat > 0)
+var body_roll := 0.0             # rad, visual weight-transfer roll (lean outward in corners)
 var _prev_vel := Vector3.ZERO
+var _prev_fwd_speed := 0.0
 var _was_air := false
 var _air_peak_fall := 0.0
 var _gear_timer := 0.0
 var _impacts: Array = []       # filled in _integrate_forces, handled in _physics_process
+var _loads := PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
 var _steps: Array = []         # low contacts with the world: [at, normal, dv]
 var _time := 0.0
 var visual: Node3D             # CarVisual (optional)
@@ -121,12 +162,12 @@ var water_t := 0.0
 
 
 func setup(p_spec: Dictionary, p_role := "player") -> void:
-	spec = p_spec
+	spec = p_spec.duplicate()
 	role = p_role
 	immortal = role == "player"
 	_reset_parts()
 	process_physics_priority = 10  # after every driver has set the controls
-	mass = spec["mass"]
+	mass = float(spec["mass"]) * float(spec.get("mass_scale", 1.0))
 	collision_layer = BODY_LAYER
 	collision_mask = BODY_MASK
 	contact_monitor = true
@@ -140,8 +181,8 @@ func setup(p_spec: Dictionary, p_role := "player") -> void:
 	center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
 	center_of_mass = Vector3(0, spec.get("com_y", 0.25), 0)
 	var mat := PhysicsMaterial.new()
-	mat.friction = 0.35
-	mat.bounce = 0.05
+	mat.friction = 0.20
+	mat.bounce = 0.12
 	physics_material_override = mat
 	var size: Vector3 = spec["size"]  # width, height, length
 	var shape := CollisionShape3D.new()
@@ -214,6 +255,19 @@ func wheel_local(i: int) -> Vector3:
 	return top + Vector3(0, -(rest - wheel_comp_visual[i]) - 0.0, 0)
 
 
+## Inside front tyre follows a tighter arc than the outside tyre.
+func wheel_steering(i: int) -> float:
+	if i >= 2:
+		return 0.0
+	var wb: float = spec["wheelbase"]
+	var tangent := tan(steer_angle)
+	return atan2(wb * tangent, wb - _wheel_pos[i].x * tangent)
+
+
+func wheel_contact_normal(i: int) -> Vector3:
+	return _normal[i]
+
+
 func wheel_contact(i: int) -> bool:
 	return _hit[i]
 
@@ -231,6 +285,96 @@ func reset_damage() -> void:
 	puncture = 0.0
 	nitro_amount = 1.0
 	_reset_parts()
+	reset_mechanical()
+	reset_body()
+
+
+## Garage: the mechanical half of a repair (engine, cooling, tyres,
+## suspension, alignment) – the bodywork stays as it is.
+func reset_mechanical() -> void:
+	tyre = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+	susp = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+	engine = 1.0
+	coolant = 1.0
+	temp = 0.0
+	overheated = false
+	puncture = 0.0
+	disabled = false
+	health = maxf(health, 1.0 - 0.5 * body_damage())
+	for k in dmg:
+		dmg[k] = minf(dmg[k], 0.35)   # (no pull, no power loss left over)
+
+
+## Garage: bodywork, glass, lamps and paint as new.
+func reset_body() -> void:
+	for k in glass:
+		glass[k] = 0.0
+	for k in lamps_ok:
+		lamps_ok[k] = true
+	for k in scuff:
+		scuff[k] = 0.0
+	transfer = {}
+	roof = 0.0
+	_reset_parts()
+
+
+## 0..1: how bad the bodywork looks (panels, dents by side, glass, roof).
+func body_damage() -> float:
+	var d := 0.0
+	for k in dmg:
+		d = maxf(d, float(dmg[k]))
+	var g := 0.0
+	for k in glass:
+		g += minf(1.0, float(glass[k])) * 0.25
+	var lost := float(parts_lost()) / maxf(float(parts.size()), 1.0)
+	return clampf(d * 0.6 + g * 0.2 + lost * 0.3 + roof * 0.3, 0.0, 1.0)
+
+
+## 0..1: how bad it drives (engine, cooling, tyres, suspension).
+func mech_damage() -> float:
+	var t := 0.0
+	var su := 0.0
+	for i in 4:
+		t = maxf(t, tyre[i])
+		su = maxf(su, susp[i])
+	return clampf((1.0 - engine) * 0.5 + (1.0 - coolant) * 0.15 + t * 0.2 + su * 0.25 + maxf(puncture, 0.0) * 0.1, 0.0, 1.0)
+
+
+## Everything that has to survive parking, storage and a save.
+func damage_state() -> Dictionary:
+	return {"health": health, "dmg": dmg.duplicate(), "parts": parts.duplicate(), "tyre": Array(tyre), "susp": Array(susp),
+		"engine": engine, "coolant": coolant, "glass": glass.duplicate(), "lamps": lamps_ok.duplicate(),
+		"scuff": scuff.duplicate(), "transfer": transfer.keys().map(func(k): return [k, (transfer[k] as Color).to_html()]),
+		"roof": roof, "puncture": puncture}
+
+
+func apply_damage_state(d: Dictionary) -> void:
+	if d.is_empty():
+		return
+	health = float(d.get("health", 1.0))
+	for k in (d.get("dmg", {}) as Dictionary):
+		dmg[k] = float(d["dmg"][k])
+	for k in (d.get("parts", {}) as Dictionary):
+		parts[k] = float(d["parts"][k])
+	var ty: Array = d.get("tyre", [])
+	var su: Array = d.get("susp", [])
+	for i in mini(4, ty.size()):
+		tyre[i] = float(ty[i])
+	for i in mini(4, su.size()):
+		susp[i] = float(su[i])
+	engine = float(d.get("engine", 1.0))
+	coolant = float(d.get("coolant", 1.0))
+	for k in (d.get("glass", {}) as Dictionary):
+		glass[k] = float(d["glass"][k])
+	for k in (d.get("lamps", {}) as Dictionary):
+		lamps_ok[k] = bool(d["lamps"][k])
+	for k in (d.get("scuff", {}) as Dictionary):
+		scuff[k] = float(d["scuff"][k])
+	transfer = {}
+	for e in d.get("transfer", []):
+		transfer[String(e[0])] = Color.html(String(e[1]))
+	roof = float(d.get("roof", 0.0))
+	puncture = float(d.get("puncture", 0.0))
 
 
 func _reset_parts() -> void:
@@ -288,11 +432,30 @@ func max_steer_angle() -> float:
 	return clampf(ideal, minf(fast, lock), lock)
 
 
+## A game's own parked car (`park_lock`): once it has settled with nobody
+## in it, it locks in place (frozen static), so walking into it doesn't shove
+## it; getting in (`occupied`) or place() releases it.
+var park_lock := false
+var occupied := false
+var _still := 0.0
+
+
 func _physics_process(dt: float) -> void:
 	Prof.begin("car")
 	if freeze:
 		Prof.end("car")
 		return
+	if park_lock and not occupied:
+		_still = _still + dt if linear_velocity.length() < 0.15 and angular_velocity.length() < 0.15 else 0.0
+		if _still > 0.6:
+			freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+			reverse_gear = false
+			brake_lamps = false
+			freeze = true
+			linear_velocity = Vector3.ZERO
+			angular_velocity = Vector3.ZERO
+			Prof.end("car")
+			return
 	_time += dt
 	var xf := global_transform
 	var b := xf.basis
@@ -316,26 +479,43 @@ func _physics_process(dt: float) -> void:
 	var power_scale: float = 1.0 - 0.45 * maxf(dmg["front"], dmg["rear"]) - 0.25 * (1.0 - health)
 	if immortal:
 		power_scale = maxf(power_scale, 0.62)  # beaten up, never dead
+	_cooling(dt)
+	# A tired engine pulls less; a boiling one limps home. (Your own car,
+	# 2026-11-26: a much tougher engine – the penalties no longer stack
+	# down to a standstill after a few crashes; it always keeps >= 78 %.)
+	power_scale *= lerpf(0.8 if immortal else 0.45, 1.0, engine)
+	if overheated:
+		power_scale *= 0.85 if immortal else 0.3
+	if immortal:
+		power_scale = maxf(power_scale, 0.78)
 	jump_cd = maxf(0.0, jump_cd - dt)
 	_check_water(dt)
 	var thr := 0.0 if disabled or in_water else throttle
 	var brk := 1.0 if disabled else brake
 	var str_in := 0.0 if disabled else steer
+	var slide := clampf(power_slide, 0.0, 1.0) if not disabled and not in_water and brk < 0.18 and forward_speed > 7.0 else 0.0
 	# Front-end damage pulls the steering (misalignment) – correctable.
 	var pull: float = (dmg["left"] - dmg["right"]) * 0.12 + dmg["front"] * 0.05 * sin(_time * 0.7)
+	# Bent front suspension and a flat front tyre drag the car to their side.
+	pull += (susp[1] - susp[0]) * 0.16 + (tyre[1] - tyre[0]) * 0.12
 	var target_steer := clampf(str_in + pull, -1.0, 1.0) * max_steer_angle()
 	# Constant time from centre to full lock at any speed (~0.17 s, quicker
 	# on the sharper cars): fast enough to feel direct, slow enough that a
 	# flick at 150 km/h can't spike the yaw rate.
-	var steer_rate := max_steer_angle() / 0.09 * float(spec.get("steer_rate", 200.0)) / 200.0
+	var steer_rate := max_steer_angle() / 0.09 * float(spec.get("steer_rate", 200.0)) / 200.0 * float(spec.get("turn_rate", 1.0))
 	# Unwinding (back to centre or across to counter-steer) is quicker than
 	# winding on: catching a slide should never feel laggy.
 	if absf(target_steer) < absf(steer_angle) or signf(target_steer) != signf(steer_angle):
 		steer_rate *= 1.7
 	steer_angle = move_toward(steer_angle, target_steer, steer_rate * dt)
 
-	# Reverse: brake held at (near) standstill.
-	var reversing := brk > 0.5 and forward_speed < 1.5 and thr < 0.5
+	# The parking brake holds the car after exit. Only an active driver
+	# holding the service brake at near standstill selects reverse.
+	var active_driver := not disabled and not in_water and (not park_lock or occupied)
+	var reversing := active_driver and reverse_enabled and not handbrake and brk > 0.5 \
+		and forward_speed < 0.45 and thr < 0.5
+	reverse_gear = reversing
+	brake_lamps = active_driver and not reversing and brk > 0.1
 	var drive := 0.0
 	var top: float = spec["top_speed"] * (1.0 - 0.2 * (1.0 - health)) * (1.0 - 0.18 * puncture)
 	if reversing:
@@ -356,7 +536,12 @@ func _physics_process(dt: float) -> void:
 	var curve := clampf(1.0 - pow(sp_t, 3.0), 0.0, 1.0)
 	if forward_speed < 0.0 and drive > 0.0:
 		curve = 1.0
-	var engine_f: float = spec["engine"] * mass * drive * curve * power_scale
+	var launch := lerpf(1.0, lerpf(1.26, 1.0, smoothstep(0.0, 0.48, sp_t)), smoothstep(0.68, 1.0, absf(drive)))
+	var engine_f: float = spec["engine"] * float(spec.get("engine_gain", 1.0)) * 1.10 * launch * mass * drive * curve * power_scale
+	if kickdown and drive > 0.9 and not reversing:
+		# A lower gear: strongest in the middle of the rev range, fading
+		# toward top speed (a kickdown can't add speed the car doesn't have).
+		engine_f *= 1.0 + 0.34 * clampf(1.0 - sp_t, 0.0, 1.0) * clampf(sp_t * 4.0, 0.45, 1.0)
 	# Nitro is a straight shove (not through the tyres: on a RWD muscle car
 	# the rears were already spinning, so the boost just became wheelspin).
 	var nitro_f := 0.0
@@ -369,33 +554,54 @@ func _physics_process(dt: float) -> void:
 		coast = mass * (float(spec.get("engine_brake", 1.2)) + 1.3 * minf(sp_t, 1.0))
 	# GAS while still rolling backwards brakes first, then drives off.
 	var auto_brk := clampf(thr, 0.0, 1.0) if (thr > 0.1 and forward_speed < -0.5 and not reversing) else 0.0
+	brake_lamps = brake_lamps or (active_driver and auto_brk > 0.1)
 	_update_gears(sp_t, thr, dt)
 
 	# --- wheels ---
-	var k: float = spec["spring"] * mass
-	var c: float = spec["damper"] * mass
-	var rest: float = spec["susp_len"]
+	var susp_stiff: float = maxf(float(spec.get("susp_stiff", 1.0)), 0.35)
+	var k: float = spec["spring"] * mass * susp_stiff
+	var c: float = spec["damper"] * mass * sqrt(susp_stiff)
+	var rest0: float = spec["susp_len"]
+	var rest := rest0
 	var wr: float = spec["wheel_r"]
-	var mu: float = spec["grip"] * (1.0 - 0.25 * (1.0 - health)) * (1.0 - 0.28 * puncture)
+	var wet_grip := 1.0 - 0.11 * clampf(CarVisual.visible_wetness, 0.0, 1.0)
+	var mu: float = spec["grip"] * wet_grip * (1.0 - 0.25 * (1.0 - health)) * (1.0 - 0.28 * puncture)
+	var brake_scale: float = float(spec.get("brake_force", 1.0))
+	var rear_slip_k: float = float(spec.get("drift_slip", 1.0))
+	var roll_gain: float = float(spec.get("roll_gain", 1.0))
+	var turn_rate_k: float = float(spec.get("turn_rate", 1.0))
 	if grip_loss > 0.0:
 		mu *= 0.45
 		grip_loss -= dt
 	var ground := 0
 	var drv: String = spec["drive"]
 	var n_driven := 2 if drv != "awd" else 4
-	var loads := PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+	var loads := _loads
+	loads[0] = 0.0
+	loads[1] = 0.0
+	loads[2] = 0.0
+	loads[3] = 0.0
 	var rear_sliding := 0.0
 	var roll_lift: float = spec.get("com_y", 0.4) * spec.get("roll_center", 0.75)
 	for i in 4:
 		var r := _rays[i]
 		# Cast now: a RayCast3D's own update is a physics frame old, which at
 		# 25 m/s puts the hit 40 cm behind the wheel and unloads it.
+		var front := i < 2
+		var driven := drv == "awd" or (drv == "rwd" and not front) or (drv == "fwd" and front)
+		var hb := handbrake and not front and not disabled
+		# A collapsed strut sits low and soft; a flat tyre rides on its rim.
+		rest = rest0 * (1.0 - 0.38 * susp[i]) - 0.06 * tyre[i]
 		r.force_raycast_update()
 		_hit[i] = r.is_colliding()
 		if not _hit[i]:
 			_comp[i] = move_toward(_comp[i], 0.0, dt * 2.0)
 			wheel_comp_visual[i] = _comp[i]
 			wheel_slip[i] = 0.0
+			var free_spin := _wheel_omega[i] * exp(-dt * 0.65)
+			if driven and absf(drive) > 0.12 and not hb:
+				free_spin = clampf(free_spin + drive * 32.0 * dt, -12.0 / wr, maxf(top, speed) / wr + 16.0)
+			_spin_wheel(i, 0.0 if hb else free_spin, 24.0 if hb else 60.0, dt)
 			continue
 		ground += 1
 		var p := r.get_collision_point()
@@ -404,12 +610,18 @@ func _physics_process(dt: float) -> void:
 		var dist := (origin - p).dot(up)
 		var comp := clampf(rest + wr - dist, 0.0, rest + 0.15)
 		# Rolling onto a kerb compresses the spring 15 cm in one tick; an
-		# unclamped damper turns that into a launch. Cap the damper speed.
+		# unclamped damper turns that into a launch. Cap the damper speed and
+		# use automotive asymmetric damping (softer bump, firmer rebound).
 		var comp_v := clampf((comp - _comp[i]) / dt, -3.0, 3.0)
 		_comp[i] = comp
-		wheel_comp_visual[i] = minf(comp, rest)
-		var fz := maxf(0.0, k * comp + c * comp_v)
-		# Bump stop: bottoming out hits hard instead of tunnelling.
+		wheel_comp_visual[i] = lerpf(wheel_comp_visual[i], minf(comp, rest), 1.0 - exp(-26.0 * dt))
+		var damp_k := 0.92 if comp_v >= 0.0 else 1.18
+		var fz := maxf(0.0, k * (1.0 - 0.3 * susp[i]) * comp + c * (1.0 - 0.45 * susp[i]) * damp_k * comp_v)
+		# Progressive bump stop: smooth cushion near full travel, firm past rest.
+		var cushion := rest * 0.85
+		if comp > cushion:
+			var t_stop := clampf((comp - cushion) / maxf(rest - cushion, 0.01), 0.0, 1.0)
+			fz += t_stop * t_stop * k * rest * 0.28
 		if comp > rest:
 			fz += (comp - rest) * k * 6.0
 		fz = minf(fz, mass * GRAVITY * 3.5)
@@ -421,16 +633,14 @@ func _physics_process(dt: float) -> void:
 		# Tyre frame on the contact plane.
 		var wfwd := fwd
 		if i < 2:
-			wfwd = fwd.rotated(up, -steer_angle)
+			wfwd = fwd.rotated(up, -wheel_steering(i))
 		wfwd = (wfwd - n * wfwd.dot(n)).normalized()
 		var wside := wfwd.cross(n).normalized()  # points right
 		var pv := vel + angular_velocity.cross(at)
 		var v_long := pv.dot(wfwd)
 		var v_lat := pv.dot(wside)
-		var front := i < 2
-		var mu_w: float = mu * (spec["grip_front"] if front else spec["grip_rear"])
+		var mu_w: float = mu * (spec["grip_front"] if front else spec["grip_rear"] * rear_slip_k) * (1.0 - 0.42 * tyre[i]) * (1.0 - 0.15 * susp[i])
 		var slide_mu: float = mu_w * spec.get("slide", 0.82)
-		var hb := handbrake and not front and not disabled
 		if hb:
 			slide_mu = mu_w * spec.get("hb_grip", 0.42)
 		# Lateral: slip angle -> force (peak, then sliding grip).
@@ -439,23 +649,23 @@ func _physics_process(dt: float) -> void:
 		var lat_mu: float = mu_w * minf(s_ratio, 1.0) if s_ratio <= 1.0 else lerpf(mu_w, slide_mu, clampf((s_ratio - 1.0) / 2.0, 0.0, 1.0))
 		if hb:
 			lat_mu = minf(lat_mu, slide_mu)
+		elif not front and slide > 0.0:
+			lat_mu = minf(lat_mu, mu_w * lerpf(1.0, 0.53, slide))
 		var f_lat: float = -signf(slip) * lat_mu * fz
 		# Low speed: kill creep sideways (parking-lot stability).
 		if absf(v_long) < 3.0 and absf(v_lat) < 2.0:
 			f_lat = -v_lat * mass * 0.25 * 4.0
 			f_lat = clampf(f_lat, -mu_w * fz, mu_w * fz)
 		# Longitudinal.
-		var f_long := 0.0
-		var driven := drv == "awd" or (drv == "rwd" and not front) or (drv == "fwd" and front)
-		if driven:
-			f_long += engine_f / n_driven
+		var drive_force := engine_f / n_driven if driven else 0.0
+		var f_long := drive_force
 		var b_in := maxf(brk, auto_brk)
 		if b_in > 0.0 and not reversing:
-			var bf: float = spec["brake"] * mass * b_in * (0.62 if front else 0.38)
+			var bf: float = spec["brake"] * brake_scale * mass * b_in * (0.64 if front else 0.36)
 			f_long -= signf(v_long) * minf(bf, absf(v_long) * mass * 0.25 / dt)
 		if hb:
 			f_long -= signf(v_long) * minf(mass * 3.5 * 0.5, absf(v_long) * mass * 0.25 / dt)
-		f_long -= v_long * mass * 0.0015  # rolling resistance
+		f_long -= v_long * mass * (0.0015 + 0.03 * tyre[i])  # rolling resistance (a flat drags)
 		if disabled:
 			f_long -= signf(v_long) * minf(mass * 6.0 * 0.25, absf(v_long) * mass * 0.25 / dt)
 		# Engine braking on the driven wheels.
@@ -472,7 +682,7 @@ func _physics_process(dt: float) -> void:
 		var f := Vector2(f_long, f_lat)
 		var excess := 0.0
 		if f.length() > cap and f.length() > 0.0:
-			excess = f.length() / cap - 1.0
+			excess = f.length() / maxf(cap, 1.0) - 1.0
 			f = f.normalized() * cap
 		# Lateral force acts at a raised roll centre (arcade: cars lean but
 		# don't trip over their own tyres); drive/brake at the contact patch.
@@ -486,14 +696,15 @@ func _physics_process(dt: float) -> void:
 		wheel_slip[i] = ws
 		if not front:
 			rear_sliding = maxf(rear_sliding, s_ratio)
-		wheel_spin[i] += (v_long / wr) * dt * (0.0 if hb else 1.0)
-	for i in 4:
-		if not _hit[i]:
-			wheel_spin[i] += (forward_speed / wr) * dt * 0.98
+		var target_omega := v_long / wr
+		if absf(drive_force) > 1.0 and b_in < 0.1:
+			var unmet := 1.0 - clampf(absf(f.x / drive_force), 0.0, 1.0)
+			target_omega += signf(drive_force) * unmet * absf(drive) * 23.0
+		_spin_wheel(i, 0.0 if hb else target_omega, 26.0 if hb else 48.0, dt)
 	wheels_on_ground = ground
 
 	# Anti-roll bars (front and rear axle pairs).
-	var arb: float = spec.get("anti_roll", 0.6) * k
+	var arb: float = spec.get("anti_roll", 0.6) * k / clampf(roll_gain, 0.55, 1.55)
 	for axle in [[0, 1], [2, 3]]:
 		var dl := _comp[axle[0]] - _comp[axle[1]]
 		if _hit[axle[0]] or _hit[axle[1]]:
@@ -507,7 +718,7 @@ func _physics_process(dt: float) -> void:
 	# Aerodynamics: drag + downforce.
 	apply_central_force(-vel * speed * spec.get("drag", 0.0009) * mass)
 	if ground > 0:
-		apply_central_force(-up * speed * speed * spec.get("downforce", 0.012) * mass * 0.1)
+		apply_central_force(-up * speed * speed * spec.get("downforce", 0.012) * float(spec.get("downforce_gain", 1.0)) * mass * 0.1)
 
 	# --- arcade assists ---
 	# Drift state with hysteresis: in above 11°, out below 6°.
@@ -533,33 +744,14 @@ func _physics_process(dt: float) -> void:
 		var pivot := lerpf(1.0, LOW_SPEED_PIVOT, town)
 		var want := clampf(-forward_speed * tan(steer_angle) / wb * pivot, -grip_yaw * turn_k, grip_yaw * turn_k)
 		var assist: float = spec.get("yaw_assist", 0.35)
-		# The drift assist (which HOLDS a slide angle) is for deliberate drifts:
-		# the handbrake, or power-oversteer on the throttle. A slide that comes
-		# from braking or a knock is caught and straightened instead.
-		var drift_mode := (handbrake and speed > 8.0) or (drifting and thr > 0.3 and brk < 0.2)
-		if drift_mode:
-			# Drift assist: steering sets the slide angle it holds; centred
-			# steering (or counter-steer) straightens it. The path itself
-			# curves with the steering, so the drift goes round the corner.
-			var max_a := deg_to_rad(spec.get("drift_max", 44.0))
-			var hold := str_in * deg_to_rad(spec.get("drift_hold", 30.0))
-			if handbrake:
-				hold = str_in * max_a if absf(str_in) > 0.1 else beta
-			var path := -str_in * grip_yaw * DRIFT_PATH
-			want = (path - clampf((hold - beta) * 3.0, -2.5, 2.5)) * fs
-			assist = spec.get("drift_assist", 0.55)
-			if absf(beta) > max_a:
-				# Past the limit: pull back toward it, hard.
-				want = (path + (beta - signf(beta) * max_a) * 5.0) * fs
-				assist = 1.0
-			# Keep momentum through a slide (arcade: drifting shouldn't kill speed).
-			if speed > 10.0 and thr > 0.2:
-				apply_central_force(vel.normalized() * mass * spec.get("drift_push", 1.6) * clampf(absf(beta), 0.0, 0.8))
+		# Never Stop drift assist: handbrake or power-oversteer holds a controlled
+		# slide angle; centred steering or counter-steer straightens cleanly.
+		var handbrake_drift := (handbrake and speed > 8.0) or (drifting and thr > 0.3 and brk < 0.2)
 		# Centred steering while gripping: hold the heading firmly (planted
 		# on the straights; also cancels solver drift).
 		# (Blended in, so a touch of steering doesn't drop the car off a cliff
 		# from fully held to loose.)
-		if not drift_mode:
+		if not handbrake_drift:
 			assist = lerpf(1.0, assist, smoothstep(0.03, 0.35, absf(str_in)))
 			if drifting:
 				assist = maxf(assist, 0.9)  # an unwanted slide: catch it
@@ -572,14 +764,34 @@ func _physics_process(dt: float) -> void:
 				assist = maxf(assist, float(spec.get("stability", 0.9)))
 			elif absf(str_in) > 0.2:
 				# Turning in: the assist brings the nose round quickly.
-				assist = maxf(assist, float(spec.get("turn_assist", 0.7)))
+				assist = maxf(assist, float(spec.get("turn_assist", 0.7)) * clampf(turn_rate_k, 0.85, 1.35))
 			# Path follow: the direction of travel swings round with the nose
 			# instead of the car sliding wide (arcade grip). Stronger while
 			# steering; capped so a crash or a ramp still behaves.
 			var lat := vel.dot(right)
 			if speed > 3.0:
 				var pf := -lat * mass * float(spec.get("path_follow", 3.0)) * (0.35 + 0.65 * absf(str_in))
-				apply_central_force(right * clampf(pf, -mass * GRAVITY * 0.9, mass * GRAVITY * 0.9))
+				apply_central_force(right * clampf(pf, -mass * GRAVITY * 0.9, mass * GRAVITY * 0.9) * (1.0 - 0.88 * slide))
+		var drift_mix := 1.0 if handbrake_drift else slide
+		if drift_mix > 0.0:
+			var max_a := deg_to_rad(spec.get("drift_max", 44.0))
+			var hold := str_in * max_a if absf(str_in) > 0.1 else beta
+			var path := -str_in * grip_yaw * DRIFT_PATH
+			var drift_assist: float = spec.get("drift_assist", 0.55)
+			if not handbrake_drift:
+				max_a = minf(max_a, deg_to_rad(32.0))
+				var countersteering := str_in * beta < 0.0 and absf(beta) > deg_to_rad(7.0)
+				hold = 0.0 if countersteering else str_in * max_a
+				path *= 0.75
+			var want_drift := (path - clampf((hold - beta) * 3.0, -2.5, 2.5)) * fs
+			if absf(beta) > max_a:
+				want_drift = (path + (beta - signf(beta) * max_a) * 5.0) * fs
+				drift_assist = 1.0
+			want = lerpf(want, want_drift, drift_mix)
+			assist = lerpf(assist, drift_assist, drift_mix)
+			if speed > 10.0 and thr > 0.2:
+				var push: float = spec.get("drift_push", 1.6) * (1.0 if handbrake_drift else 0.5 * slide)
+				apply_central_force(vel.normalized() * mass * push * clampf(absf(beta), 0.0, 0.8))
 		var dyaw := (want - yaw_rate)
 		apply_torque(up * clampf(dyaw, -3.0, 3.0) * inertia.y * assist * 10.0)
 		# Damp roll/pitch wobble.
@@ -622,22 +834,53 @@ func _physics_process(dt: float) -> void:
 		linear_velocity = lv
 		angular_velocity = angular_velocity.limit_length(6.0)
 	climbed_kerb = maxf(0.0, climbed_kerb - dt)
+	Prof.begin("car_steps")
 	_handle_steps()
+	Prof.end("car_steps")
+	Prof.begin("car_impacts")
 	_handle_impacts()
+	Prof.end("car_impacts")
+	Prof.begin("car_scrapes")
+	_handle_scrapes(dt)
+	Prof.end("car_scrapes")
 	if in_water:
 		# Wallow: heavy drag, no grip to speak of.
 		var wv := linear_velocity
 		var wk := exp(-2.2 * dt)
 		linear_velocity = Vector3(wv.x * wk, minf(wv.y, 1.0), wv.z * wk)
 		angular_velocity *= exp(-1.5 * dt)
+	# Subtle weight-transfer pitch (brake dive / launch squat) and cornering
+	# roll, scaled by body height and critically damped for CarVisual.
+	var height_k := clampf(float((spec["size"] as Vector3).y) / 1.5, 0.72, 1.25)
+	var pitch_k := lerpf(1.0, roll_gain, 0.55)
+	var target_pitch := 0.0
+	var target_roll := 0.0
+	if ground >= 2 and not in_water:
+		var long_g := clampf((forward_speed - _prev_fwd_speed) / maxf(dt, 0.001) / GRAVITY, -1.4, 1.4)
+		var dive_scale := 0.030 if long_g < 0.0 else 0.020
+		target_pitch = clampf(long_g * dive_scale * height_k * pitch_k, -0.052, 0.042)
+		var lat_g := clampf(-forward_speed * yaw_rate / GRAVITY, -1.6, 1.6)
+		target_roll = clampf(lat_g * 0.028 * height_k * roll_gain, -0.072, 0.072)
+	var flex_k := 1.0 - exp(-9.0 * dt)
+	body_pitch = lerpf(body_pitch, target_pitch, flex_k)
+	body_roll = lerpf(body_roll, target_roll, flex_k)
 	scraping = move_toward(scraping, 0.0, dt * 4.0)
 	_prev_vel = vel
+	_prev_fwd_speed = forward_speed
 	Prof.end("car")
+
+
+func _spin_wheel(i: int, target: float, rate: float, dt: float) -> void:
+	var previous := _wheel_omega[i]
+	_wheel_omega[i] = lerpf(previous, target, 1.0 - exp(-rate * dt))
+	wheel_spin[i] = wrapf(wheel_spin[i] + (_wheel_omega[i] + previous) * 0.5 * dt, -PI, PI)
 
 
 func _update_gears(sp_t: float, thr: float, dt: float) -> void:
 	var gears: int = spec.get("gears", 6)
 	var g := clampi(int(sp_t * gears * 0.999) + 1, 1, gears)
+	if kickdown and thr > 0.9 and g > 1:
+		g -= 1  # (revs and engine note follow the dropped gear)
 	_gear_timer -= dt
 	if g != gear and _gear_timer <= 0.0:
 		gear = g
@@ -668,15 +911,17 @@ func _integrate(state: PhysicsDirectBodyState3D) -> void:
 		var n := state.get_contact_local_normal(i)
 		var at := state.get_contact_local_position(i)
 		var other := state.get_contact_collider_object(i)
-		# Low on the hull against the world: maybe a kerb or ledge to climb
-		# (checked against the obstacle's real height in _handle_impacts).
-		if j > mass * 0.05 and not (other is Car) and (at - base).dot(up) < STEP_MAX + 0.15 \
-				and n.dot(Vector3.UP) < 0.75:
+		# Low on the hull against static world geometry: maybe a kerb or ledge to climb.
+		# Never classify vehicle/kinematic-traffic/rigid-body impacts as climbable steps.
+		if j > mass * 0.05 and not (other is Car) and not (other is AnimatableBody3D) and not (other is RigidBody3D) \
+				and (at - base).dot(up) < STEP_MAX + 0.15 and n.dot(Vector3.UP) < 0.75:
 			_steps.append([at, n, j / mass])
 			continue
 		if j < mass * 1.2:
 			if j > mass * 0.15:
 				scraping = minf(1.0, scraping + 0.25)
+				if _scrapes.size() < 2 and n.dot(state.transform.basis.y) < 0.6:
+					_scrapes.append([at, other])
 			continue
 		# Ground contacts under the wheels aren't impacts.
 		if n.dot(state.transform.basis.y) > 0.75:
@@ -753,6 +998,7 @@ func _handle_impacts() -> void:
 	if _time - last_impact_time < 0.12 and dv < 8.0:
 		return
 	last_impact_time = _time
+	last_impact_strength = dv
 	var local := global_transform.affine_inverse() * at
 	var side := "front"
 	var size: Vector3 = spec["size"]
@@ -799,6 +1045,20 @@ func _handle_impacts() -> void:
 			_wear_part(pn, wear * (1.0 if pi == 0 else 0.55), at, n)
 		if gone > 0:
 			amount *= 1.0 + 0.25 * gone
+	# Repeated hits on the same side within a few seconds bite harder.
+	var repeats := 0
+	var keep: Array = []
+	for h: Array in _hits_near:
+		if _time - float(h[0]) < 6.0:
+			keep.append(h)
+			if h[1] == side:
+				repeats += 1
+	_hits_near = keep
+	_hits_near.append([_time, side])
+	amount *= 1.0 + 0.18 * mini(repeats, 3)
+	Prof.begin("car_localised")
+	_localised(side, local, dv, n, other, amount)
+	Prof.end("car_localised")
 	dmg[side] = minf(1.0, dmg[side] + amount)
 	health = maxf(0.2 if immortal else 0.0, health - amount * 0.6)
 	if dv > 9.0 and (side == "left" or side == "right"):
@@ -808,9 +1068,144 @@ func _handle_impacts() -> void:
 	if role == "player" and other is Car:
 		var av := angular_velocity
 		angular_velocity = Vector3(av.x, av.y * 0.5, av.z)
+	Prof.begin("car_impact_signal")
 	impact.emit(dv, at, n, other)
+	Prof.end("car_impact_signal")
 	if health <= 0.0 and not disabled and not immortal:
 		disabled = true
+		Prof.begin("car_wrecked_signal")
+		wrecked.emit()
+		Prof.end("car_wrecked_signal")
+
+
+## Where on the car the hit landed decides what breaks: lamps at the
+## corners, the glass on that side, the wheel and strut nearest a low hit,
+## the radiator and engine behind the nose, the roof in a rollover. Kind:
+## parking (< 4 m/s: a scuff and maybe a lamp), crash, heavy (> 14 m/s),
+## rollover (the roof or upper body hit while upside down / on its side).
+func _localised(side: String, local: Vector3, dv: float, n: Vector3, other: Object, amount: float) -> void:
+	var size: Vector3 = spec["size"]
+	var nx := local.x / maxf(size.x * 0.5, 0.1)          # -1 left .. +1 right
+	var nz := local.z / maxf(size.z * 0.5, 0.1)          # -1 front .. +1 rear
+	var ny := (local.y + size.y * 0.15) / maxf(size.y, 0.1)  # ~0 sills .. 1 roof
+	var at := global_transform * local
+	var upright := global_basis.y.y
+	if upright < 0.35 and ny > 0.55:
+		impact_kind = "rollover"
+	elif dv < 4.0:
+		impact_kind = "parking"
+	elif dv > 14.0:
+		impact_kind = "heavy"
+	else:
+		impact_kind = "crash"
+	# Paint: every hit scuffs; another car leaves its colour behind.
+	scuff[side] = minf(1.0, float(scuff[side]) + clampf(dv / 30.0, 0.05, 0.35))
+	if other is Car and (other as Car).visual and (other as Car).visual.has_method("paint_colour"):
+		transfer[side] = (other as Car).visual.paint_colour()
+	if impact_kind == "rollover":
+		roof = minf(1.0, roof + clampf(dv / 16.0, 0.15, 0.6))
+		for g in glass:
+			_crack(g, clampf(dv / 10.0, 0.3, 1.0), at)
+		damaged.emit("roof", roof, at)
+		return
+	# Lamps: a corner hit breaks the lamp on that corner (parking knocks too).
+	var corner_x := "l" if nx < 0.0 else "r"
+	if absf(nz) > 0.7 and dv > (2.6 if absf(nx) > 0.35 else 5.0):
+		var lamp := ("head_" if nz < 0.0 else "tail_") + corner_x
+		if lamps_ok.get(lamp, false):
+			lamps_ok[lamp] = false
+			damaged.emit("lamp", lamp, at)
+		if dv > 10.0 and absf(nx) < 0.5:   # (square on: both go)
+			var other_lamp := ("head_" if nz < 0.0 else "tail_") + ("r" if corner_x == "l" else "l")
+			if lamps_ok.get(other_lamp, false):
+				lamps_ok[other_lamp] = false
+				damaged.emit("lamp", other_lamp, at)
+	# Glass: progressive cracks, shattered past 1. Windscreen from frontal
+	# hits (the body flexes), side windows from side impacts at window height.
+	if dv > 6.5:
+		var g := side
+		var k := clampf((dv - 6.5) / 16.0, 0.08, 0.7)
+		if side == "left" or side == "right":
+			k *= 1.4 if ny > 0.45 else 0.6
+		_crack(g, k, at)
+		if side == "front" and dv > 16.0:
+			_crack("left", k * 0.4, at)
+			_crack("right", k * 0.4, at)
+	# Wheels and struts: a low hit near a wheel (kerbing a corner, a side
+	# swipe into the arch) bends the strut and can burst the tyre.
+	if ny < 0.5 and dv > 5.0 and (absf(nz) > 0.45 or side == "left" or side == "right"):
+		var wi := (0 if nx < 0.0 else 1) + (0 if nz < 0.0 else 2)
+		if side == "front":
+			wi = 0 if nx < 0.0 else 1
+		elif side == "rear":
+			wi = 2 if nx < 0.0 else 3
+		var sk := clampf((dv - 5.0) / 22.0, 0.05, 0.5) / maxf(float(spec.get("durability", 1.0)), 0.3)
+		susp[wi] = minf(1.0, susp[wi] + sk)
+		damaged.emit("susp", wi, at)
+		if dv > (18.0 if immortal else 11.0) and randf() < clampf((dv - 11.0) / 14.0, 0.15, 0.8) * (0.4 if immortal else 1.0):
+			tyre[wi] = 1.0
+			damaged.emit("tyre", wi, at)
+	# Nose: radiator and engine behind the front bumper.
+	if side == "front" and dv > 7.0:
+		engine = maxf(0.4 if immortal else 0.0, engine - amount * (0.7 if dv > 14.0 else 0.4) * (0.35 if immortal else 1.0))
+		if dmg["front"] + amount > 0.4:
+			coolant = minf(coolant, 0.98)   # (a holed radiator starts to leak)
+
+
+func _crack(g: String, k: float, at: Vector3) -> void:
+	var before := float(glass.get(g, 0.0))
+	if before >= 1.0:
+		return
+	glass[g] = minf(1.0, before + k)
+	damaged.emit("glass", [g, float(glass[g])], at)
+
+
+## Sliding contact (along a wall, down another car's flank): scratches and
+## paint transfer on that side, no dents.
+func _handle_scrapes(dt: float) -> void:
+	_scrape_t -= dt
+	if _scrapes.is_empty():
+		return
+	var e: Array = _scrapes[0]
+	_scrapes.clear()
+	if _scrape_t > 0.0 or speed < 2.5:
+		return
+	_scrape_t = 0.25
+	var local := global_transform.affine_inverse() * (e[0] as Vector3)
+	var size: Vector3 = spec["size"]
+	var side := "front"
+	if absf(local.x) / size.x > absf(local.z) / size.z:
+		side = "right" if local.x > 0.0 else "left"
+	else:
+		side = "front" if local.z < 0.0 else "rear"
+	impact_kind = "scrape"
+	scuff[side] = minf(1.0, float(scuff[side]) + 0.035 * clampf(speed / 8.0, 0.5, 2.5))
+	var other: Object = e[1]
+	if other is Car and (other as Car).visual and (other as Car).visual.has_method("paint_colour"):
+		transfer[side] = (other as Car).visual.paint_colour()
+	damaged.emit("scrape", side, e[0])
+
+
+## Cooling: a leaking radiator empties while the engine runs; without
+## coolant the temperature climbs with load until it boils (limp power,
+## steam) and has to cool off. A seized engine (CPU cars, engine 0) breaks
+## down for good; the player's never quite does – it limps.
+func _cooling(dt: float) -> void:
+	if coolant < 1.0 and coolant > 0.0:
+		var leak := (0.004 + 0.012 * clampf(dmg["front"], 0.0, 1.0)) * (0.3 if immortal else 1.0)
+		coolant = maxf(0.0, coolant - leak * dt * (0.4 + absf(throttle)))
+	var heat := (0.0 if coolant > 0.35 else (0.35 - coolant) * 0.35) * (0.3 + absf(throttle)) * (0.4 + clampf(speed / 20.0, 0.0, 1.0))
+	heat += (1.0 - engine) * 0.02 * absf(throttle)
+	var cool := 0.03 * (1.0 - absf(throttle) * 0.7) + (0.05 if coolant > 0.35 else 0.0)
+	temp = clampf(temp + (heat - cool * temp) * dt, 0.0, 1.0)
+	if not overheated and temp > 0.97:
+		overheated = true
+		damaged.emit("overheat", temp, global_position)
+	elif overheated and temp < 0.55:
+		overheated = false
+	if engine <= 0.0 and not immortal and not disabled:
+		disabled = true
+		damaged.emit("breakdown", 0, global_position)
 		wrecked.emit()
 
 
@@ -821,6 +1216,14 @@ func _check_water(dt: float) -> void:
 		splashed.emit(p, linear_velocity.length())
 	in_water = wet
 	water_t = water_t + dt if wet else 0.0
+
+
+## A hit from something that isn't a physics contact (a lamp post the car
+## knocked flat, a storefront it smashed): handled next step exactly like a
+## collision – localised damage, dents, effects, sounds. normal points from
+## the obstacle back at the car.
+func external_impact(at: Vector3, normal: Vector3, dv: float, other: Object = null) -> void:
+	_impacts.append([dv, at, normal, other])
 
 
 ## Velocity on the step before this one (= just before an impact, when read
@@ -840,14 +1243,26 @@ func _wear_part(pn: String, k: float, at: Vector3, n: Vector3) -> void:
 
 ## Teleport (recovery / pooling): zero momentum, clear wheel history.
 func place(xf: Transform3D, vel := Vector3.ZERO) -> void:
+	if park_lock:
+		freeze = false
+		_still = 0.0
 	global_transform = xf
 	linear_velocity = vel
 	angular_velocity = Vector3.ZERO
 	PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, xf)
 	PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_LINEAR_VELOCITY, vel)
 	PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_ANGULAR_VELOCITY, Vector3.ZERO)
+	reverse_gear = false
+	brake_lamps = false
+	wheels_on_ground = 0
+	var rolling_speed := vel.dot(-xf.basis.z) / float(spec["wheel_r"])
 	for i in 4:
 		_comp[i] = 0.0
+		_hit[i] = false
+		_wheel_omega[i] = rolling_speed
+	body_pitch = 0.0
+	body_roll = 0.0
+	_prev_fwd_speed = vel.dot(-xf.basis.z)
 	airtime = 0.0
 	_was_air = false
 	stuck_time = 0.0
