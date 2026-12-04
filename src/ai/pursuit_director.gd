@@ -753,6 +753,9 @@ func _return_car(u: PoliceUnit) -> void:
 	u.visual = null
 	u.driver = null
 	car.visual.set_beacon_lights(false)
+	# A pooled car keeps no dented mesh copy (each one is a full body's
+	# arrays: 30+ of them were ~150 MB after a long chase).
+	(car.visual as CarVisual).reset_dents()
 	car.freeze = true
 	car.visible = false
 	car.process_mode = Node.PROCESS_MODE_DISABLED

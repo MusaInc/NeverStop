@@ -992,7 +992,9 @@ func _handle_impacts() -> void:
 	var dv: float = best[0]
 	var at: Vector3 = best[1]
 	var n: Vector3 = best[2]
-	var other: Object = best[3]
+	# (The other body may have been freed since the contact – debris,
+	# a pooled prop: treat it as plain world.)
+	var other: Object = best[3] if is_instance_valid(best[3]) else null
 	if dv < 2.0:
 		return
 	if _time - last_impact_time < 0.12 and dv < 8.0:
@@ -1180,7 +1182,7 @@ func _handle_scrapes(dt: float) -> void:
 		side = "front" if local.z < 0.0 else "rear"
 	impact_kind = "scrape"
 	scuff[side] = minf(1.0, float(scuff[side]) + 0.035 * clampf(speed / 8.0, 0.5, 2.5))
-	var other: Object = e[1]
+	var other: Object = e[1] if is_instance_valid(e[1]) else null
 	if other is Car and (other as Car).visual and (other as Car).visual.has_method("paint_colour"):
 		transfer[side] = (other as Car).visual.paint_colour()
 	damaged.emit("scrape", side, e[0])
