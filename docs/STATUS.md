@@ -1,3 +1,9 @@
+# Status: 2026-12-04 (2.0.0, branch `next-gen`)
+
+- Next-generation overhaul from WorldState 0.33 (read-only source): vehicles, world look, HUD, driving feel, audio/haptics, performance. Detail, transfer matrix and stage results in `docs/NEXT_GEN.md`.
+- Unit 54/54; game tests on the branch, see NEXT_GEN.md. Captures under xvfb (software GL) only.
+- Not done: device checks (60 fps, thermals, first-launch preset per device), human balance play, tree impostors, viaduct texturing.
+
 # Status: 2026-11-20 (1.3.1, TestFlight build 16)
 
 - Garage frames every car in the free area at any aspect (real bounds → sphere, turntable sized to the car, lens shift into the gap above the switcher).

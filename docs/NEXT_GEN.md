@@ -40,13 +40,27 @@ Baseline: unit 53/53, game tests 19/19. Captures (`before` worktree at f75e67e).
 | CityReflections (box probes) | medium | probe updates cost frames at 40 m/s; fake_reflect fallback carries it | skipped (Low path) |
 | LampLights (real spot lights near camera) | medium | candidate for High preset | later |
 | Tree impostors / card foliage / InfraKit | medium | need their mesher/kit builders; big asset set | later |
-| DeviceProfile + FrameGovernor 30/60 | high | per-device budgets | planned |
+| DeviceProfile + FrameGovernor 30/60 | high | first-launch preset only (player choice stands); pacing lock to a steady 30 after 8 s behind at floor scale, lifts after 25 s headroom; 30 fps while paused. Memory/CPU-pressure signals not taken (no consumers) | **done** |
 | LoadPacer | medium | NS loads in ~seconds with its own LoadingScreen | later |
-| Glass UI system | medium | design language only; NS keeps Outfit + its own accent | planned (HUD redesign) |
+| Glass UI system | medium | design language only; NS keeps Outfit + its own accent | **done** (HUD redesign) |
 | CarAudio | low | NS already has the source samples | – |
 | Economy, characters, interiors, Skyport, careers | none | WorldState-only | never |
 
 ## Stages
 
-1. Vehicles (done) 2. World look (done) 3. HUD + menus 4. Driving feel / camera / controls
-5. Pursuit AI audit 6. Audio + haptics 7. Performance profile 8. Defect audit + release prep.
+| # | Stage | Result |
+|---|---|---|
+| 1 | Vehicles | WorldState bodies, PBR bake, localised damage, glass, tyres, overheating |
+| 2 | World look | PBR roads/facades, AgX lighting, weather, sky; shade capped for readability |
+| 3 | HUD + menus | lightbar heat meter, one contract pill (rest in pause), arc speedo, quiet body bar |
+| 4 | Driving feel | one-euro filtered analog steering, speed-aware expo, per-car turn-in personality |
+| 5 | Pursuit AI | audited: existing escalation, fairness and sanity tests unchanged and passing |
+| 6 | Audio + haptics | torque-cut shifts, rough damaged engine, wet hiss, enclosed-space reverb, damage haptics |
+| 7 | Performance | DeviceProfile, pacing lock, paused cap, dent budget (swarm bench avg 18.6 -> 16.9 ms, worst 311 -> 196 ms) |
+| 8 | Defect audit | pooled police kept dented meshes (+157 MB over 5 min, fixed); freed-contact script error; kerb scuffs damaged the car on trees; camera inside rammed cars (lens fade) |
+
+## Not done in this pass (candidates)
+- Tree impostors / card foliage; textured viaduct pillars (still flat grey).
+- LampLights on the High preset.
+- Nothing here is measured on an iPhone: the VPS has no GPU. The first TestFlight build is the
+  device check for 60 fps, thermals and the first-launch preset.
