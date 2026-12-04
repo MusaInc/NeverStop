@@ -19,6 +19,13 @@ var kit: BattleKit
 var touch_jump := false
 var touch_drop := false
 var _steer_smooth := 0.0
+## Analog steering filter (touch stick, tilt, pad): a one-euro filter – heavy
+## smoothing while the thumb is nearly still (finger tremor, accelerometer
+## noise), almost none while it moves fast (a deliberate flick isn't delayed).
+const EURO_MIN_HZ := 7.0
+const EURO_BETA := 0.9
+var _euro_x := 0.0
+var _euro_dx := 0.0
 
 
 func _ready() -> void:
@@ -42,6 +49,13 @@ func _physics_process(dt: float) -> void:
 		steer = _steer_smooth
 	else:
 		_steer_smooth = steer
+		steer = analog_filter(steer, dt)
+		# Speed-aware expo: at town speeds the thumb maps straight to the
+		# wheel (U-turns, tight corners); on fast roads the centre softens so
+		# small corrections stay small, while full deflection is still full lock.
+		var expo := 0.42 * smoothstep(9.0, 32.0, absf(car.forward_speed))
+		var m := absf(steer)
+		steer = signf(steer) * lerpf(m, m * m, expo)
 	var sens: float = Settings.steer_sensitivity
 	steer = clampf(signf(steer) * pow(absf(steer), 1.0 / maxf(sens, 0.3)), -1.0, 1.0)
 	var brake := maxf(Input.get_action_strength("brake"), touch_brake)
@@ -64,3 +78,26 @@ func _physics_process(dt: float) -> void:
 	Prof.end("input")
 
 
+
+
+## One-euro low-pass on an analog steering signal (see EURO_*). Static
+## math, stateful in _euro_x / _euro_dx; exposed for tests.
+func analog_filter(x: float, dt: float) -> float:
+	if dt <= 0.0:
+		return x
+	var dx := (x - _euro_x) / dt
+	var a_d := _euro_alpha(1.0, dt)
+	_euro_dx = lerpf(_euro_dx, dx, a_d)
+	var cutoff := EURO_MIN_HZ + EURO_BETA * absf(_euro_dx)
+	_euro_x = lerpf(_euro_x, x, _euro_alpha(cutoff, dt))
+	# Centre is never delayed: a lifted thumb (or one back inside the dead
+	# zone) reads exactly 0, and the wheels straighten at once.
+	if x == 0.0:
+		_euro_x = 0.0
+		_euro_dx = 0.0
+	return _euro_x
+
+
+static func _euro_alpha(cutoff_hz: float, dt: float) -> float:
+	var tau := 1.0 / (TAU * cutoff_hz)
+	return 1.0 / (1.0 + tau / dt)

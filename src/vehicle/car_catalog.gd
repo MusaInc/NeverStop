@@ -70,6 +70,8 @@ const CARS := {
 		"drive": "rwd", "durability": 1.35, "drift_assist": 0.65, "drift_push": 2.2, "steer_fast": 7.0,
 		"paint": Color(0.55, 0.06, 0.04), "paint2": Color(0.95, 0.95, 0.92), "nitro": 0.75, "ram": 1.2,
 		"score_drift": 1.6, "caps": {"engine": 5, "grip": 3, "armour": 4, "nitro": 4},
+		# Handling personality (next-gen pass): how fast the wheel turns and how hard the nose follows.
+		"steer_rate": 185.0, "turn_assist": 0.62,
 	},
 	"vanta": {
 		"name": "Vanta S", "class": "Sports Coupé", "price": 12000, "body": "vanta", "wheel": "y5", "engine_sound": "f6",
@@ -88,6 +90,8 @@ const CARS := {
 		"damper": 2.8, "durability": 2.3, "com_y": 0.78, "anti_roll": 0.95, "steer_lock": 33.0, "steer_fast": 6.2,
 		"air_level": 2.6, "nitro": 0.5, "paint": Color(0.08, 0.2, 0.36), "ram": 1.8,
 		"caps": {"engine": 4, "grip": 3, "armour": 5, "nitro": 3}, "up_cost": 1.2,
+		# Handling personality (next-gen pass): how fast the wheel turns and how hard the nose follows.
+		"steer_rate": 165.0, "turn_assist": 0.58,
 	},
 	"warden": {
 		"name": "Warden", "class": "Armoured 4x4", "price": 18000, "body": "warden", "wheel": "offroad", "engine_sound": "diesel",
@@ -97,6 +101,8 @@ const CARS := {
 		"susp_len": 0.4, "steer_fast": 6.5, "durability": 2.8, "com_y": 0.62, "anti_roll": 0.8,
 		"paint": Color(0.22, 0.26, 0.2), "nitro": 0.4, "ram": 1.5, "puncture_proof": true,
 		"caps": {"engine": 3, "grip": 3, "armour": 5, "nitro": 3}, "up_cost": 1.2,
+		# Handling personality (next-gen pass): how fast the wheel turns and how hard the nose follows.
+		"steer_rate": 170.0, "turn_assist": 0.6,
 	},
 	"halcyon": {
 		"name": "Halcyon R", "class": "Supercar", "price": 25000, "body": "halcyon", "wheel": "center", "engine_sound": "v10",
@@ -105,6 +111,8 @@ const CARS := {
 		"mass": 1420.0, "engine": 9.6, "top_speed": 76.0, "grip": 1.62, "drive": "awd", "steer_fast": 7.0, "downforce": 0.02,
 		"durability": 0.95, "com_y": 0.32, "paint": Color(0.88, 0.88, 0.9), "nitro": 0.8,
 		"nitro_time": 5.0, "nitro_regen": 0.05, "caps": {"engine": 5, "grip": 4, "armour": 2, "nitro": 5}, "up_cost": 1.5,
+		# Handling personality (next-gen pass): how fast the wheel turns and how hard the nose follows.
+		"steer_rate": 230.0, "turn_assist": 0.78,
 	},
 	"mammoth": {
 		"name": "Mammoth", "class": "Heavy Truck", "price": 30000, "body": "mammoth", "wheel": "steel", "engine_sound": "diesel",
@@ -115,6 +123,8 @@ const CARS := {
 		"steer_fast": 5.2, "yaw_assist": 0.3, "drift_assist": 0.35, "air_level": 1.6, "nitro": 0.3,
 		"paint": Color(0.85, 0.7, 0.1), "paint2": Color(0.9, 0.9, 0.88), "ram": 3.0,
 		"caps": {"engine": 5, "grip": 3, "armour": 5, "nitro": 2}, "up_cost": 1.3,
+		# Handling personality (next-gen pass): how fast the wheel turns and how hard the nose follows.
+		"steer_rate": 140.0, "turn_assist": 0.64,
 	},
 	"stiletto": {
 		"name": "Stiletto", "class": "Hypercar", "price": 45000, "body": "stiletto", "wheel": "center", "engine_sound": "v10",
@@ -124,6 +134,8 @@ const CARS := {
 		"downforce": 0.028, "drag": 0.0002, "durability": 0.75, "com_y": 0.3, "nitro": 1.0, "nitro_time": 6.0,
 		"paint": Color(0.6, 0.85, 0.12), "score_speed": 2.0, "caps": {"engine": 5, "grip": 5, "armour": 1, "nitro": 5},
 		"up_cost": 1.8,
+		# Handling personality (next-gen pass): how fast the wheel turns and how hard the nose follows.
+		"steer_rate": 250.0, "turn_assist": 0.8,
 	},
 }
 

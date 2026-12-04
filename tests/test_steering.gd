@@ -136,3 +136,41 @@ func test_u_turns(t) -> void:
 			if kmh == 60.0:
 				t.check(r["t"] > 0.0 and r["width"] < 45.0, "%s: full lock at 60 km/h comes round in %.1f m" % [id, r["width"]])
 		t.note(line)
+
+
+## Touch / tilt steering filter: thumb tremor is smoothed, a deliberate
+## flick and a released thumb are not delayed.
+func test_touch_steer_filter(t) -> void:
+	var di := DriveInput.new()
+	var dt := 1.0 / 60.0
+	# Tremor: ±0.06 noise round a held 0.3.
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	var dev_in := 0.0
+	var dev_out := 0.0
+	for i in 240:
+		var x := 0.3 + rng.randf_range(-0.06, 0.06)
+		var y := di.analog_filter(x, dt)
+		if i > 60:
+			dev_in += absf(x - 0.3)
+			dev_out += absf(y - 0.3)
+	t.note("tremor: in %.3f out %.3f (mean |dev|)" % [dev_in / 179.0, dev_out / 179.0])
+	t.check(dev_out < dev_in * 0.6, "tremor at least 40% quieter")
+	# A full flick from centre: 90% within 4 frames (67 ms).
+	var di2 := DriveInput.new()
+	var n := 0
+	var y2 := 0.0
+	while y2 < 0.9 and n < 30:
+		y2 = di2.analog_filter(1.0, dt)
+		n += 1
+	t.note("flick to 90%%: %d frames" % n)
+	t.check(n <= 4, "a flick reaches 90% within 4 frames")
+	# Releasing the thumb: back to exactly 0 within 4 frames.
+	var m := 0
+	while y2 != 0.0 and m < 30:
+		y2 = di2.analog_filter(0.0, dt)
+		m += 1
+	t.note("release to centre: %d frames" % m)
+	t.check(m <= 4, "release centres within 4 frames")
+	di.free()
+	di2.free()
