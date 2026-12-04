@@ -136,7 +136,7 @@ void fragment() {
 	}
 	if (finish == 2 && sealed && v_dist < 220.0) {
 		// See-through windows on sealed shells: smooth fade out over 195..220 m.
-		float cab_k = smoothstep(220.0, 195.0, v_dist);
+		float cab_k = (1.0 - smoothstep(195.0, 220.0, v_dist));
 		vec3 bmin, bmax;
 		cabin_box(body_min, body_max, bmin, bmax);
 		vec3 dl = normalize(v_local - v_cam);
@@ -154,7 +154,7 @@ void fragment() {
 		vec3 far_emit = sky_far * k_far;
 		if (!is_far_lod && v_dist < 145.0) {
 			// Smoothly blend city reflection into far sky sheen over 125..145 m.
-			float refl_k = smoothstep(145.0, 125.0, v_dist);
+			float refl_k = (1.0 - smoothstep(125.0, 145.0, v_dist));
 			vec3 nw = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
 			vec3 vw = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
 			vec3 rw = reflect(-vw, nw);
