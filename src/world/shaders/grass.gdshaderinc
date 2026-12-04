@@ -34,7 +34,7 @@ vec3 grass_shade(vec3 c, vec2 p, float near, float aa) {
 	g *= 0.9 + 0.2 * gr_noise(p * 1.4);
 	// Blades up close: short streaks (stretched cells, a little skewed),
 	// faded out as soon as a cell gets near pixel size.
-	float bl = smoothstep(0.08, 0.02, aa) * near;
+	float bl = (1.0 - smoothstep(0.02, 0.08, aa)) * near;
 	if (bl > 0.0) {
 		vec2 q = vec2(p.x * 9.0 + p.y * 2.0, p.y * 3.0 - p.x * 0.6);
 		float b1 = gr_hash(floor(q));

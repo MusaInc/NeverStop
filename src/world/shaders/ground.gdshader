@@ -141,7 +141,7 @@ void fragment() {
 			sd = vec3(0.78, 0.7, 0.52) * (0.93 + 0.08 * vnoise(p * 0.45) + 0.04 * vnoise(p * 3.1));
 			float rip = sin(p.x * 1.7 + p.y * 1.1 + vnoise(p * 0.3) * 4.0) * 0.5 + 0.5;
 			sd *= 0.97 + 0.05 * rip * near;
-			sd *= 1.0 - 0.1 * smoothstep(0.03, 0.0, abs(v_world.y + 1.15));   // tide line (sea at -1.6)
+			sd *= 1.0 - 0.1 * (1.0 - smoothstep(0.0, 0.03, abs(v_world.y + 1.15)));   // tide line (sea at -1.6)
 			float wet = 1.0 - smoothstep(-1.7, -1.0, v_world.y);
 			sd *= 1.0 - 0.38 * wet;
 		}
@@ -329,7 +329,7 @@ void fragment() {
 				albedo *= 1.03;  // junctions: a touch lighter, worn smooth
 				// Big junctions (a boulevard or the ring): a yellow box, criss-
 				// cross hatched, kept off the edges of the box.
-				float big_j = step(10.0, hw) * smoothstep(-1.2, -2.0, other) * step(a, hw - 1.2);
+				float big_j = step(10.0, hw) * (1.0 - smoothstep(-2.0, -1.2, other)) * step(a, hw - 1.2);
 				float hatch = max(band(fract((p.x + p.y) / 4.2) - 0.5, 0.02, aa / 4.2),
 					band(fract((p.x - p.y) / 4.2) - 0.5, 0.02, aa / 4.2));
 				float box = big_j * hatch * near * 0.85;

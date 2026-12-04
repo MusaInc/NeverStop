@@ -37,7 +37,7 @@ void person_pose(inout vec3 v, inout vec3 n, int limb, float ph, float walk, flo
 		float side = limb == 1 ? -1.0 : 1.0;
 		float a = -sw * side * 0.36;
 		// The knee folds as the leg swings back and through.
-		float k = (max(0.0, -a) * 1.6 + 0.08 * walk) * smoothstep(0.54, 0.42, v.y);
+		float k = (max(0.0, -a) * 1.6 + 0.08 * walk) * (1.0 - smoothstep(0.42, 0.54, v.y));
 		v = pitch_about(v, vec3(0.0, 0.475, 0.0), -k);
 		n = pitch_dir(n, -k);
 		v = pitch_about(v, vec3(0.0, 0.93, 0.0), a);
@@ -45,7 +45,7 @@ void person_pose(inout vec3 v, inout vec3 n, int limb, float ph, float walk, flo
 	} else if (limb == 3 || limb == 4) {
 		float side = limb == 3 ? -1.0 : 1.0;
 		float a = mix(sw * side * 0.4, 0.3, carry);
-		float e = (0.18 * walk + 1.25 * carry) * smoothstep(1.17, 1.07, v.y);
+		float e = (0.18 * walk + 1.25 * carry) * (1.0 - smoothstep(1.07, 1.17, v.y));
 		v = pitch_about(v, vec3(0.0, 1.125, 0.0), e);
 		n = pitch_dir(n, e);
 		v = pitch_about(v, vec3(0.0, 1.4, 0.0), a);
