@@ -226,8 +226,7 @@ func _apply_quality_preset() -> void:
 		else:
 			sun.directional_shadow_max_distance = 180.0
 			sun.directional_shadow_split_1 = 0.1
-		# Medium and High use finer shadow texels. Low keeps the smaller atlas.
-		RenderingServer.directional_shadow_atlas_set_size(4096 if q >= 1 else 2048, true)
+		# (The shadow atlas size is the quality preset's: Settings.apply.)
 
 
 ## The Settings autoload (looked up, not named: tool scripts run without it).

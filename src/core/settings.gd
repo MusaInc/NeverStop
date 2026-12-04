@@ -58,7 +58,14 @@ var high_contrast_hud := false
 
 func _ready() -> void:
 	var cfg := ConfigFile.new()
-	if cfg.load(PATH) == OK:
+	var first_launch := cfg.load(PATH) != OK
+	if first_launch and OS.has_feature("mobile"):
+		# First launch: start on the preset this device can hold (WorldState's
+		# DeviceProfile: chip generation + memory). The player's own choice
+		# stands from then on.
+		var prof := DeviceProfile.classify()
+		quality = int(prof["quality"])
+	if not first_launch:
 		quality = cfg.get_value("gfx", "quality", quality)
 		show_perf = cfg.get_value("gfx", "show_perf", show_perf)
 		time_of_day = cfg.get_value("gfx", "time_of_day", time_of_day)

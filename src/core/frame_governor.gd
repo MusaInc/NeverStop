@@ -24,6 +24,16 @@ var _since_change := 0.0
 var _headroom_time := 0.0
 var _vp_rid: RID
 var _last_us := 0
+## Frame pacing (from WorldState 0.21): when 60 can't be held even at the
+## floor render scale (an older or hot phone), a steady 30 beats a ragged
+## 40–55; the lock lifts once the GPU shows clear headroom for a while.
+## Paused (menus over the chase) also runs at 30: battery and heat.
+const LOCK_AFTER := 8.0
+const UNLOCK_AFTER := 25.0
+var pacing_locked := false
+var _behind_at_floor := 0.0
+var _locked_roomy := 0.0
+var _paused_cap := false
 
 
 func _ready() -> void:
@@ -44,13 +54,37 @@ func _reset() -> void:
 	scale = _cap
 	_since_change = 0.0
 	_headroom_time = 0.0
+	pacing_locked = false
+	_behind_at_floor = 0.0
+	_locked_roomy = 0.0
+	_apply_fps()
+
+
+func _target_fps() -> int:
+	var settings := get_node_or_null("/root/Settings")
+	return int(settings.preset()["fps"]) if settings else 60
+
+
+func _apply_fps() -> void:
+	var want := _target_fps()
+	if pacing_locked or _paused_cap:
+		want = mini(want, 30)
+	if Engine.max_fps != want:
+		Engine.max_fps = want
 
 
 func _process(dt: float) -> void:
 	var now := Time.get_ticks_usec()
 	var real_dt := (now - _last_us) / 1e6
 	_last_us = now
-	if not enabled or get_tree().paused:
+	var paused := get_tree().paused
+	if paused != _paused_cap:
+		_paused_cap = paused
+		_apply_fps()
+	if not enabled or paused or real_dt > 0.5:
+		_acc = 0.0
+		_frames = 0
+		_headroom_time = 0.0
 		return
 	_acc += real_dt
 	_frames += 1
@@ -66,6 +100,23 @@ func _process(dt: float) -> void:
 	var floor_scale := maxf(_cap * FLOOR_FRACTION, ABS_FLOOR)
 	var behind := frame_ms > budget * 1.18
 	var gpu_bound := (not gpu_known) or gpu_ms > budget * 0.8
+	# Pacing: behind at the floor scale for LOCK_AFTER s -> a steady 30.
+	if _target_fps() >= 60:
+		if not pacing_locked:
+			_behind_at_floor = _behind_at_floor + CHECK_EVERY if behind and scale <= floor_scale + 0.001 else 0.0
+			if _behind_at_floor >= LOCK_AFTER:
+				pacing_locked = true
+				_locked_roomy = 0.0
+				_apply_fps()
+				return
+		else:
+			var fits := (gpu_known and gpu_ms < 1000.0 / 60.0 * 0.6) or (not gpu_known and frame_ms < 1000.0 / 60.0 * 0.9)
+			_locked_roomy = _locked_roomy + CHECK_EVERY if fits else 0.0
+			if _locked_roomy >= UNLOCK_AFTER:
+				pacing_locked = false
+				_behind_at_floor = 0.0
+				_apply_fps()
+			return
 	if behind and gpu_bound:
 		_headroom_time = 0.0
 		if _since_change >= MIN_GAP and scale > floor_scale + 0.001:
