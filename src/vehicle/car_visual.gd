@@ -903,9 +903,30 @@ func _process(dt: float) -> void:
 
 ## Dents the body around `world_at`, pushing along `dir` (world), by
 ## `amount` metres at the centre, falling off over `radius`.
+## NEVER STOP dent budget (next-gen perf pass): a dent re-uploads the whole
+## body mesh, and a heat-8 pile-up asks for dozens a second. Other cars dent
+## only when you could see it (in view, or within 25 m), within 80 m, one
+## per physics frame across the city, and never on a model whose dent data
+## isn't built yet (built off-thread instead; your own car always dents).
+static var _dent_frame := -1
+
+
 func dent(world_at: Vector3, dir: Vector3, amount: float, radius := 0.9) -> void:
 	if body == null or body.mesh == null or _dent_cooldown > 0.0:
 		return
+	if car != null and car.role != "player":
+		var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+		if cam:
+			var dist := cam.global_position.distance_to(world_at)
+			if dist > 80.0 or (dist > 25.0 and not cam.is_position_in_frustum(world_at)):
+				return
+		if Engine.get_physics_frames() == _dent_frame:
+			return
+		var path := String(car.spec["body"])
+		if not _dent_cache.has(path):
+			warm_dent_cache_async(path, load_mesh(path))
+			return
+		_dent_frame = Engine.get_physics_frames()
 	_dent_cooldown = 0.12
 	var inv := body.global_transform.affine_inverse()
 	var c := inv * world_at

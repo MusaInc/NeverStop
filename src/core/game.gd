@@ -376,6 +376,11 @@ func spawn_player(id: String) -> void:
 			score.on_landed(a, v)
 		camera.shake(clampf(v / 25.0, 0.05, 0.5)))
 	world.build_all_near(player.global_position, 420.0)
+	# Dent data for your car and every police body, built off-thread now so
+	# the first crash of the run never stalls on it.
+	CarVisual.warm_dent_cache_async(String(player.spec["body"]))
+	for pk in CarCatalog.POLICE:
+		CarVisual.warm_dent_cache_async(String(CarCatalog.POLICE[pk]["body"]))
 	if audio:
 		audio.set_player(player)
 	if kit:
