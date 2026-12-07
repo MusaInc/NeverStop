@@ -330,6 +330,16 @@ func _lens_fade(space: PhysicsDirectSpaceState3D, car: Car, dt: float) -> void:
 		var c = h["collider"]
 		if c is Car and (c as Car).visual is CarVisual:
 			want[(c as Car).visual] = true
+	# Cars between the lens and your car (a police car alongside or just
+	# behind, under the camera): faded too, so you can always see yourself.
+	for k in 2:
+		var to := car.global_position + Vector3.UP * (0.7 if k == 0 else 1.5)
+		var rq := PhysicsRayQueryParameters3D.create(global_position, to, 1 << 2, [car.get_rid()])
+		var hit := space.intersect_ray(rq)
+		if not hit.is_empty() and hit["collider"] is Car and (hit["position"] as Vector3).distance_to(global_position) < 12.0:
+			var hv = (hit["collider"] as Car).visual
+			if hv is CarVisual:
+				want[hv] = true
 	for v in want:
 		if not _faded.has(v):
 			_faded[v] = 0.0

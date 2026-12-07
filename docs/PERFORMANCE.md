@@ -1,5 +1,66 @@
 # Performance
 
+## Pursuit pass before/after (2026-12-07)
+
+Same scenarios, same seed (5), same autopilot, run back-to-back on the
+otherwise idle VPS (8 vCPU, no GPU): `tools/bench_suite.sh <label>` in the
+2.0.1 tree ("before") and `pursuit-pass` ("after"). The autopilot drives the
+car through the same city but the chases diverge (the police behave
+differently now), so the runs are like-for-like scenarios, not identical
+frames. CPU = headless (scripts + Jolt + audio + UI, no rendering).
+
+| Scenario | | Frame avg | p95 | p99 | worst | frames > 33 ms / > 100 ms |
+|---|---|---|---|---|---|---|
+| cpu_heat1 (90 s, heat 1→6, rapid travel) | before | 21.8 ms | 28.3 | 32.0 | 165 | 15 / 2 |
+| | after | 19.6 ms | 25.7 | 28.7 | 39 | 0 / 0 |
+| cpu_swarm (60 s, extreme pursuit, pile-ups) | before | 21.5 ms | 26.9 | 33.8 | 160 | 11 / 3 |
+| | after | 20.5 ms | 26.2 | 28.8 | 36 | 0 / 0 |
+
+Render runs (Mobile renderer on **software** Vulkan under Xvfb – the frame
+times are meaningless for a phone; counts and memory are comparable):
+
+| Scenario | | Draw calls avg (max) | Primitives avg (max) | Video / texture mem |
+|---|---|---|---|---|
+| render_cold (40 s from a cold start, heat 1) | before | 909 (1108) | 2.61 M (3.39 M) | 562 / 297 MB |
+| | after | 796 (1156) | 1.62 M (2.17 M) | 536 / 297 MB |
+| render_swarm (40 s, extreme pursuit) | before | 742 (1068) | 1.92 M (2.49 M) | 543 / 296 MB |
+| | after | 877 (1091) | 1.81 M (2.29 M) | 536 / 296 MB |
+
+Same frame, same camera, toggling one thing at a time (`--census=20`,
+`tools/render_census.gd`, swarm at 20 s): everything 2.59 M primitives /
+1126 draws before → 1.90 M / 931 after. The sun's shadow pass was 1.27 M
+primitives / 388 draws, of which other cars' full bodies were 1.07 M / 241;
+with shadow proxies the vehicle shadows are ~0.1 M / 56. The swarm average
+draw-call rise above is most likely route variance (on average 7.9 police
+ahead of the camera vs 2.6 before – more cars in view); the census is the
+controlled comparison.
+
+Cold start (world + road graph build): 12.8 → 12.5 s headless (unchanged
+work; noise). Both trees show one 2–3 s frame 13–18 s into the render runs
+(software Vulkan pipeline compiles – check on device).
+
+What changed, biggest first:
+1. **Dents** were ~16–20 ms of GDScript in the frame of each impact (the
+   pile-up stutter); now a worker computes them on private copies and the
+   main thread swaps arrays in (~0.2 ms + ~2 ms a frame later).
+2. **First dent / torn panel of a car model** built the model's dent cache
+   inline: 50–110 ms. Now always off-thread (the panel comes off ~0.1 s
+   later); your car's and the police bodies are pinned in the cache, which
+   traffic used to evict (an ~85 ms hitch on your next crash).
+3. **Panel extraction** (~30 ms) on a worker.
+4. **Flow fields** (1.1 ms every frame, time-sliced) on a worker: director
+   3.8 → 2.6 ms/frame.
+5. **Shadows**: other cars cast from a two-box proxy (24 triangles).
+6. **LOD bias** per quality preset (`mesh_lod_threshold` Low 3 / Medium 2 /
+   High 1.25 px).
+
+Still the biggest CPU costs (swarm, ms/frame): director 2.6 (per-unit
+updates 1.5), car physics 2.3, civilians 2.1. Not touched this pass.
+
+**Device-only checks**: real fps/thermals on iPhone and iPad, GPU time of
+the shadow pass with proxies, shader/pipeline hitches on Metal, worker
+threads on a 6-core phone (dents/fields assume a free core).
+
 ## What has actually been measured (2026-11-06)
 
 CPU cost of a whole frame (scripts + Jolt physics + audio mixing + UI logic),
