@@ -158,7 +158,7 @@ func _draw_overlay() -> void:
 
 
 static func _prio(kind: String) -> int:
-	return {"repair_pin": 5, "repair": 3, "cash": 2, "roadblock": 4, "heli": 3, "heavy": 2, "patrol": 2, "interceptor": 2, "wreck": 0}.get(kind, 1)
+	return {"ambush": 5, "repair_pin": 5, "repair": 3, "cash": 2, "roadblock": 4, "heli": 3, "heavy": 2, "patrol": 2, "interceptor": 2, "wreck": 0}.get(kind, 1)
 
 
 func _marker(ov: Control, p: Vector2, kind: String, pinned: bool) -> void:
@@ -174,6 +174,12 @@ func _marker(ov: Control, p: Vector2, kind: String, pinned: bool) -> void:
 			ov.draw_arc(p, 5.0, t * 9.0 + PI, t * 9.0 + PI * 1.7, 8, UiStyle.WHITE, 1.6, true)
 		"wreck":
 			ov.draw_circle(p, 2.6, Color(0.6, 0.6, 0.62, 0.7))
+		"ambush":
+			# An interceptor coming for you: a big dot with a pulsing ring.
+			var pr2 := 6.0 + fmod(t * 3.0, 1.0) * 6.0
+			ov.draw_arc(p, pr2, 0.0, TAU, 20, Color(UiStyle.RED, 1.0 - fmod(t * 3.0, 1.0)), 2.0, true)
+			ov.draw_circle(p, 6.0, Color(0.03, 0.03, 0.04, 0.9))
+			ov.draw_circle(p, 4.4, UiStyle.RED if fmod(t * 5.0, 1.0) < 0.5 else UiStyle.BLUE)
 		"rival":
 			ov.draw_circle(p, 5.0, Color(0.03, 0.03, 0.04, 0.85))
 			ov.draw_circle(p, 3.6, UiStyle.AMBER.lerp(UiStyle.RED, 0.5))

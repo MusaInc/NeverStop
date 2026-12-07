@@ -309,6 +309,11 @@ func _ready() -> void:
 			menus.hold_intro(0.55)
 	if not (args.has("gametest") or args.has("lineup") or args.has("bench") or args.has("selftest")):
 		daily = Progression.daily_claim(SaveData, Time.get_date_string_from_system())
+	if args.has("census"):
+		var ce: Node = load("res://tools/render_census.gd").new()
+		ce.game = self
+		ce.at = float(args["census"])
+		add_child(ce)
 	if args.has("lineup"):
 		start_run()
 		var lu: Node = load("res://tools/lineup.gd").new()
@@ -388,6 +393,7 @@ func spawn_player(id: String) -> void:
 	player.part_lost.connect(_on_part_lost)
 	player.damaged.connect(_on_player_damaged)
 	player.splashed.connect(_on_player_splash)
+	player.stunt.connect(_on_player_stunt)
 	player.landed.connect(func(a, v):
 		if score:
 			score.on_landed(a, v)
@@ -395,9 +401,10 @@ func spawn_player(id: String) -> void:
 	world.build_all_near(player.global_position, 420.0)
 	# Dent data for your car and every police body, built off-thread now so
 	# the first crash of the run never stalls on it.
-	CarVisual.warm_dent_cache_async(String(player.spec["body"]))
+	CarVisual.dent_pinned.clear()
+	CarVisual.pin_dent_cache(String(player.spec["body"]))
 	for pk in CarCatalog.POLICE:
-		CarVisual.warm_dent_cache_async(String(CarCatalog.POLICE[pk]["body"]))
+		CarVisual.pin_dent_cache(String(CarCatalog.POLICE[pk]["body"]))
 	if audio:
 		audio.set_player(player)
 	if kit:
@@ -433,6 +440,7 @@ func start_run() -> void:
 	if args.has("bot"):
 		bot = AIDriver.new(player)
 		bot.skill = 0.9
+		bot.use_handbrake = false
 		input.enabled = false
 	if is_battle():
 		_begin_battle()
@@ -445,6 +453,7 @@ func start_run() -> void:
 			for c in civilians.cars:
 				civilians._park(c)
 		director.start(int(args.get("heat", "1")))
+		director.no_bust = args.has("nobust")
 		if args.has("nopolice"):
 			director.active = false
 	score.begin()
@@ -683,6 +692,7 @@ func select_car(id: String) -> void:
 		player.place(xf, v)
 		bot = AIDriver.new(player)
 		bot.skill = 0.88
+		bot.use_handbrake = false
 
 
 func ui_click() -> void:
@@ -757,6 +767,7 @@ func enter_menu() -> void:
 	camera.frame_shift = 2.4
 	bot = AIDriver.new(player)
 	bot.skill = 0.88
+	bot.use_handbrake = false
 	input.enabled = false
 	director.start(2)
 	if menus:
@@ -1127,6 +1138,19 @@ func _notification(what: int) -> void:
 		SaveData.save()
 
 
+## The 360: points (a clean exit pays more, tops up NOS and lifts the
+## chain), a lens punch and a haptic tick, all readable with the sound off.
+func _on_player_stunt(kind: String, clean: bool) -> void:
+	if state != State.PLAYING or kind != "360":
+		return
+	if score:
+		score.award("CLEAN 360" if clean else "360", 900.0 if clean else 350.0)
+	if clean:
+		player.nitro_amount = minf(1.0, player.nitro_amount + 0.25)
+		camera.kick_fov(5.0)
+	Settings.haptic(40 if clean else 20, 0.6 if clean else 0.35)
+
+
 func _on_player_splash(at: Vector3, sp: float) -> void:
 	if fx:
 		fx.splash(Vector3(at.x, Car.WATER_Y, at.z), sp)
@@ -1250,8 +1274,13 @@ func _process(_dt: float) -> void:
 		# Wall-clock cost of each whole frame (headless --fixed-fps runs flat
 		# out, so this is the CPU time of script + physics + audio + UI).
 		var now := Time.get_ticks_usec()
+		var top := Prof.top_since_last()
+		if _bench_wall > 0 and _time > 3.0 and (now - _bench_wall) > 60000:
+			print("SPIKE %.1fs %.0f ms: %s" % [_time, (now - _bench_wall) / 1000.0, top if top != "" else "(unprofiled)"])
 		if _bench_wall > 0 and _time > 3.0:
-			_bench.append([(now - _bench_wall) / 1000.0, Prof.frame_ms(), director.physical_count(), director.alive_count()])
+			_bench.append([(now - _bench_wall) / 1000.0, Prof.frame_ms(), director.physical_count(), director.alive_count(),
+				Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
+				Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME), _time])
 		_bench_wall = now
 	if _quit_after > 0.0 and _time >= _quit_after:
 		if args.has("bench"):
@@ -1273,12 +1302,37 @@ func _bench_report() -> void:
 		var avg: float = v.reduce(func(a, b): return a + b, 0.0) / v.size()
 		print("BENCH %s ms: avg %.2f  p95 %.2f  p99 %.2f  max %.2f" % [["frame (wall)", "scripts (profiled)"][col], avg,
 			v[int(v.size() * 0.95)], v[int(v.size() * 0.99)], v[-1]])
+	var walls: Array = _bench.map(func(r): return r[0])
+	walls.sort()
+	var med: float = walls[walls.size() / 2]
+	var spikes := _bench.filter(func(r): return r[0] > maxf(med * 2.5, 33.4)).size()
+	var big := _bench.filter(func(r): return r[0] > 100.0).size()
+	var dc: Array = _bench.map(func(r): return r[4])
+	var prm: Array = _bench.map(func(r): return r[5])
+	var dcs: float = dc.reduce(func(a, b): return a + b, 0.0) / dc.size()
+	var prs: float = prm.reduce(func(a, b): return a + b, 0.0) / prm.size()
+	print("BENCH spikes: %d frames > max(2.5x median, 33 ms), %d > 100 ms (median %.1f ms)" % [spikes, big, med])
+	print("BENCH render: draw calls avg %.0f max %.0f, primitives avg %.0fk max %.0fk, video mem %.0f MB, texture mem %.0f MB, static mem %.0f MB" % [dcs, dc.max(), prs / 1000.0, prm.max() / 1000.0,
+		Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0, Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0,
+		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0])
+	# Worst windows (2 s) of wall time, to find where the hitches cluster.
+	var worst := []
+	for r in _bench:
+		if r[0] > maxf(med * 2.5, 33.4):
+			worst.append("%.1fs:%.0fms" % [r[6], r[0]])
+	print("BENCH spike times: %s" % [" ".join(worst.slice(0, 30))])
 	var cars: Array = _bench.map(func(r): return r[2])
 	var units: Array = _bench.map(func(r): return r[3])
 	print("BENCH physics3d: active %d  pairs %d  islands %d" % [Performance.get_monitor(Performance.PHYSICS_3D_ACTIVE_OBJECTS),
 		Performance.get_monitor(Performance.PHYSICS_3D_COLLISION_PAIRS), Performance.get_monitor(Performance.PHYSICS_3D_ISLAND_COUNT)])
 	print("BENCH pursuit: physical cars max %d, units max %d, heat %d, frames %d, wrecked %d" % [cars.max(), units.max(),
 		director.heat, _bench.size(), director.stats["wrecked"]])
+	var pr: Dictionary = director.pressure
+	var n := maxf(float(pr["samples"]), 1.0)
+	print("BENCH pressure: windshield %.0f%% of the time, police ahead %.1f / behind %.1f / side %.1f (avg within 150 m), first close contact from ahead %d, from behind %d" % [
+		100.0 * pr["windshield"] / n, pr["ahead"] / n, pr["behind"] / n, pr["side"] / n, pr["close_ahead"], pr["close_behind"]])
+	if director.get("ambush") != null:
+		print("BENCH ambush: %s  not staged: %s" % [director.ambush.stats, director.ambush.fails])
 	Prof.report(Engine.get_physics_frames())
 
 

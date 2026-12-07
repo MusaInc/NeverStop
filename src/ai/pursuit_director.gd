@@ -24,6 +24,9 @@ signal roadblock_escaped
 signal busted
 signal spiked
 signal radio(text: String)
+## A forward interception was launched (HUD warning, minimap): kind, unit
+## position, the junction it is going for.
+signal ambush_launched(kind: String, pos: Vector3, at: Vector3)
 
 const SPAWN_MIN := 170.0
 const SPAWN_MAX := 330.0
@@ -100,6 +103,12 @@ var _player_near := {}
 var audit: Array = []
 var _chase_job: RoadNet.FieldJob
 var _icpt_job: RoadNet.FieldJob
+## Forward interception (see AmbushPlanner): the main source of pressure.
+var ambush: AmbushPlanner
+## Physical units allowed to trail the player (the rest are recycled out of
+## view and come back as interceptors ahead).
+const TAIL_CAP := [2, 2, 3, 3]
+const TAIL_REST := [4.0, 3.0, 2.0, 1.2]   # s between tail attackers, by heat
 
 
 func setup(p_game: Node, p_net: RoadNet, p_player: Car, p_camera: ChaseCamera) -> void:
@@ -110,6 +119,7 @@ func setup(p_game: Node, p_net: RoadNet, p_player: Car, p_camera: ChaseCamera) -
 	_ray.collision_mask = 1
 	_chase_job = RoadNet.FieldJob.new(net)
 	_icpt_job = RoadNet.FieldJob.new(net)
+	ambush = AmbushPlanner.new(self)
 	var st := get_node_or_null("/root/Settings")
 	if st:
 		max_cars = st.preset()["cars_near"]
@@ -129,13 +139,29 @@ func start(p_heat := 1) -> void:
 	_spawn_t = 0.3
 	_rb_t = 16.0
 	stats = {"wrecked": 0, "roadblocks_escaped": 0, "spiked": 0, "max_units": 0}
+	pressure = {"samples": 0, "windshield": 0, "ahead": 0, "behind": 0, "side": 0, "close_ahead": 0, "close_behind": 0}
+	_close_seen = {}
+	_tail_id = -1
+	_tail_until = 0.0
+	_tail_rest_until = 0.0
 	dispatched = 0
 	_refresh_player_lane()
 	chase_field = net.flow_field(player.global_position, -player.global_basis.z)
 	heat_changed.emit(heat)
 
 
+func _exit_tree() -> void:
+	# Field searches run on worker threads over the road graph: let them
+	# finish before the scene (and the graph) is freed.
+	if _chase_job:
+		_chase_job.finish()
+	if _icpt_job:
+		_icpt_job.finish()
+
+
 func clear() -> void:
+	if ambush:
+		ambush.clear()
 	for u in units:
 		_release(u)
 	units.clear()
@@ -216,21 +242,35 @@ func _physics_process(dt: float) -> void:
 		_icpt_t = 1.5
 		_update_intercept()
 	# Field jobs: ~1.2 ms a frame between them; swap in when finished.
+	Prof.begin("dir_fields")
 	if not _chase_job.done and _chase_job.step(900):
 		chase_field = _chase_job.field
 	if not _icpt_job.done and _icpt_job.step(500):
 		intercept_field = _icpt_job.field
+	Prof.end("dir_fields")
+	Prof.begin("dir_dispatch")
 	_dispatch(dt)
+	Prof.end("dir_dispatch")
+	Prof.begin("ambush")
+	ambush.update(dt)
+	Prof.end("ambush")
 	var space := get_world_3d().direct_space_state
 	var pp := player.global_position
+	Prof.begin("dir_units")
 	for u in units:
 		_update_unit(u, dt, space, pp)
+	Prof.end("dir_units")
+	Prof.begin("dir_tiers")
 	_tiers(pp, dt)
+	Prof.end("dir_tiers")
+	Prof.begin("dir_rest")
 	_roadblocks_update(dt)
 	_heli_update()
 	_bust_update(dt, pp)
 	_cleanup(pp)
+	Prof.end("dir_rest")
 	stats["max_units"] = maxi(stats["max_units"], alive_count())
+	_sample_pressure(dt, pp)
 	Prof.end("director")
 
 
@@ -443,7 +483,7 @@ func _update_unit(u: PoliceUnit, dt: float, space: PhysicsDirectSpaceState3D, pp
 		if c.disabled or c.upside_time > 2.0 or c.health < 0.12 or (c.stuck_time > 6.0 and c.health < 0.6) or c.water_t > 0.8:
 			_wreck(u)
 			return
-		if u.state != "roadblock" and _watchdog(u, dt, pp):
+		if u.state != "roadblock" and u.state != "ambush_wait" and _watchdog(u, dt, pp):
 			return
 		# Awareness: line of sight (or the helicopter) refreshes last-seen.
 		var d := c.global_position.distance_to(pp)
@@ -455,13 +495,15 @@ func _update_unit(u: PoliceUnit, dt: float, space: PhysicsDirectSpaceState3D, pp
 			u.seen_t += dt
 		if d < 12.0:
 			u.close_time += dt
+		u.visual.set_siren(true)
+		if u.state.begins_with("ambush"):
+			return  # driven by the AmbushPlanner
 		u.think_t -= dt
 		var period := 0.0 if u.tier == PoliceUnit.Tier.A else 0.2
 		if u.think_t <= 0.0:
 			u.think_t = period
 			_think(u, d, sees)
 		u.driver.update(dt, space)
-		u.visual.set_siren(true)
 	else:
 		_advance_virtual(u, dt)
 
@@ -551,15 +593,44 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 	var to_player := pp - c.global_position
 	var player_fwd := _player_heading()
 	var ahead_of_player := to_player.dot(player_fwd) < -5.0   # unit is in front of the player
+	# Coming the other way down the player's road: every attack from ahead
+	# goes through the AmbushPlanner (capped, spaced out, announced) – it
+	# either takes this unit as a head-on attack or the unit yields to the
+	# kerb and turns in behind once the player is past (before, every unit
+	# arriving from ahead swerved into the player's path at once).
+	var c_fwd := -c.global_basis.z
+	var head_on := ahead_of_player and d < 140.0 and c_fwd.dot(player_fwd) < -0.4 and player.speed > 8.0
+	if head_on and u.state != "yield":
+		var closing := player.speed + maxf(0.0, c.linear_velocity.dot(-player_fwd))
+		if not ambush.claim_oncoming(u, d / maxf(closing, 1.0)):
+			u.state = "yield"
+			u.yield_t = 0.0
+		else:
+			return
+	if u.state == "yield":
+		u.yield_t += 0.2
+		if not ahead_of_player or d > 120.0 or u.yield_t > 6.0:
+			u.state = "respond"
+		else:
+			var right := Vector3(-c_fwd.z, 0.0, c_fwd.x)
+			# (Eases over within its own lane: further out was the edge of a
+			# bridge or the quay on the coast roads.)
+			drv.direct_target = c.global_position + c_fwd * 12.0 + right * 1.2
+			drv.speed_cap = 5.0
+			drv.avoid_bias = 1.0
+			return
 	# Close and visible: direct pursuit by role.
 	if sees and d < 70.0:
 		match u.role:
 			"aggressor", "heavy":
 				u.state = "ram" if (u.aggression > 0.45 or level() >= 4) else "pursue"
-			"interceptor", "blocker":
-				u.state = "block" if ahead_of_player and d < 60.0 and player.speed > 8.0 else "pursue"
 			_:
-				u.state = "ram" if (level() >= 3 and u.aggression > 0.7 and d < 25.0) else "pursue"
+				u.state = "ram" if (level() >= 3 and u.aggression > 0.7 and d < 25.0 and not ahead_of_player) else "pursue"
+		# One attacker from behind at a time (the threat is meant to come from
+		# ahead): the rest of the tail hangs back until it's their turn.
+		if u.state == "ram" or (u.state == "pursue" and d < 30.0):
+			if not _take_tail_slot(u):
+				u.state = "pursue"
 	elif u.state in ["pursue", "ram", "block"]:
 		u.state = "respond" if u.role != "interceptor" else "intercept"
 	match u.state:
@@ -569,8 +640,14 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 			drv.direct_target = pp - player_fwd * clampf(6.0 + player.speed * 0.12, 5.0, 12.0) + side * u.flank
 			drv.direct_vel = pv
 			drv.speed_cap = maxf(player.speed + 14.0, 18.0)
-			if d < 14.0:
-				drv.direct_target = pp
+			if _tail_id == u.id:
+				if d < 14.0:
+					drv.direct_target = pp
+			elif d < 40.0 and not ahead_of_player:
+				# Waiting its turn: a visible following gap, not a bumper.
+				var gap := 18.0 + player.speed * 0.25
+				drv.direct_target = pp - player_fwd * gap + side * u.flank * 1.6
+				drv.speed_cap = maxf(player.speed + (3.0 if d > gap else -3.0), 6.0)
 		"ram":
 			# PIT: aim at the rear quarter, leading the player's motion.
 			var side := Vector3(-player_fwd.z, 0.0, player_fwd.x)
@@ -591,8 +668,11 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 				_route(u, chase_field)
 			else:
 				_route(u, intercept_field if intercept_field else chase_field)
+			# (Reaching the intercept point used to mean stopping across the
+			# road – an uncapped, unannounced block; the AmbushPlanner does
+			# that now. Here it just joins the chase.)
 			if intercept_point != Vector3.INF and c.global_position.distance_to(intercept_point) < 30.0:
-				u.state = "block"
+				u.state = "respond"
 		_:
 			# Respond: drive the road graph to the player (or where last seen).
 			_route(u, chase_field)
@@ -656,11 +736,12 @@ func _tiers(pp: Vector3, dt := 0.0) -> void:
 		if u.car:
 			var d := u.car.global_position.distance_to(pp)
 			u.tier = PoliceUnit.Tier.A if d < TIER_A_R else PoliceUnit.Tier.B
-			if d > DEMOTE_R and not _visible(u.car.global_position + Vector3.UP) and u.state != "roadblock":
+			if d > DEMOTE_R and not _visible(u.car.global_position + Vector3.UP) and u.state != "roadblock" and not u.state.begins_with("ambush"):
 				_demote(u)
 				cars -= 1
 		else:
 			virt.append(u)
+	_trim_tail(pp)
 	virt.sort_custom(func(a, b): return a.pos.distance_squared_to(pp) < b.pos.distance_squared_to(pp))
 	for u: PoliceUnit in virt:
 		var d := u.pos.distance_to(pp)
@@ -699,6 +780,141 @@ func _reposition(u: PoliceUnit, pp: Vector3) -> void:
 		u.pos = p
 		u.heading = net.lane_dir(u.lane, u.s)
 		return
+
+
+## Keeps the pack behind the player small: physical units trailing (behind,
+## > 45 m, out of view) past the tail cap go back onto the graph, where the
+## AmbushPlanner can stage them ahead again.
+func _trim_tail(pp: Vector3) -> void:
+	var cap: int = TAIL_CAP[clampi(heat - 1, 0, TAIL_CAP.size() - 1)]
+	var fwd := _player_heading()
+	var tail: Array = []
+	for u in units:
+		if u.car == null or not u.alive() or u.state == "roadblock" or u.state.begins_with("ambush"):
+			continue
+		var d := u.car.global_position - pp
+		d.y = 0.0
+		if d.length() > 1.0 and fwd.dot(d.normalized()) < -0.35:
+			tail.append(u)
+	if tail.size() <= cap:
+		return
+	tail.sort_custom(func(a, b): return a.car.global_position.distance_squared_to(pp) > b.car.global_position.distance_squared_to(pp))
+	var extra := tail.size() - cap
+	for u: PoliceUnit in tail:
+		if extra <= 0:
+			break
+		var p := u.car.global_position
+		if p.distance_to(pp) > 45.0 and not _visible(p + Vector3.UP):
+			demote_away(u)
+			extra -= 1
+
+
+## The single tail unit allowed to close in / ram (see _think). Held for a
+## few seconds, then passed on after a breather.
+var _tail_id := -1
+var _tail_until := 0.0
+var _tail_rest_until := 0.0
+
+
+func _take_tail_slot(u: PoliceUnit) -> bool:
+	var now := time
+	if _tail_id == u.id:
+		if now < _tail_until:
+			return true
+		_tail_id = -1
+		_tail_rest_until = now + TAIL_REST[clampi(heat - 1, 0, TAIL_REST.size() - 1)]
+		return false
+	if _tail_id != -1:
+		var cur: PoliceUnit = _unit_by_id(_tail_id)
+		if cur != null and cur.alive() and cur.car != null and now < _tail_until:
+			return false
+		_tail_id = -1
+	if now < _tail_rest_until:
+		return false
+	_tail_id = u.id
+	_tail_until = now + 5.0
+	return true
+
+
+func _unit_by_id(id: int) -> PoliceUnit:
+	for u in units:
+		if u.id == id:
+			return u
+	return null
+
+
+## Frees one physical slot: the furthest unseen unit behind the player.
+func recycle_tail(need_unseen := true) -> bool:
+	var pp := player.global_position
+	var fwd := _player_heading()
+	var best: PoliceUnit = null
+	var bd := 0.0
+	for u in units:
+		if u.car == null or not u.alive() or u.state == "roadblock" or u.state.begins_with("ambush"):
+			continue
+		var d := u.car.global_position - pp
+		var dist := d.length()
+		if dist < 40.0 or (fwd.dot(d / maxf(dist, 0.1)) > 0.2 and dist < 200.0):
+			continue
+		if need_unseen and _visible(u.car.global_position + Vector3.UP):
+			continue
+		if dist > bd:
+			bd = dist
+			best = u
+	if best == null:
+		return false
+	demote_away(best)
+	return true
+
+
+## Back onto the road graph, and – if that leaves a map dot near the player
+## with no car under it – out to the hold ring, out of view.
+func demote_away(u: PoliceUnit) -> void:
+	_demote(u)
+	u.state = "respond"
+	if u.pos.distance_to(player.global_position) < HOLD_R + 10.0:
+		_reposition(u, player.global_position)
+
+
+## Puts a (virtual) unit's car on its lane point, facing u.heading, moving
+## at `speed` (AmbushPlanner staging).
+func place_physical(u: PoliceUnit, speed: float) -> void:
+	if audit.size() < 500:
+		audit.append(["stage", u.pos.distance_to(player.global_position), _visible(u.pos + Vector3.UP), _ahead_of_player(u.pos)])
+	var car := _take_car(u.kind)
+	u.car = car
+	car.place(Transform3D(Basis.looking_at(u.heading, Vector3.UP), u.pos + Vector3.UP * 0.4), u.heading * speed)
+	car.reset_damage()
+	u.visual = car.visual as CarVisual
+	u.visual.reset_dents()
+	u.visual.set_siren(true)
+	u.driver = AIDriver.new(car)
+	u.driver.skill = u.skill
+	u.tier = PoliceUnit.Tier.B
+	u.route_t = 0.0
+	u.think_t = 0.0
+	u.idle_t = 0.0
+	u.last_watch_pos = Vector3.INF
+
+
+## AmbushPlanner launched an attack: warn the player; on a pull-out at
+## higher heat the nearest tail unit goes for a ram at the same time (box).
+func on_ambush_launched(a: Dictionary) -> void:
+	var u: PoliceUnit = a["unit"]
+	ambush_launched.emit(a["kind"], u.car.global_position, a["junction_pos"])
+	if a["kind"] == "pullout" and heat >= 2:
+		var pp := player.global_position
+		var best: PoliceUnit = null
+		var bd := 60.0
+		for o in units:
+			if o.car and o.alive() and o != u and not o.state.begins_with("ambush") and o.state != "roadblock":
+				var dd := o.car.global_position.distance_to(pp)
+				if dd < bd:
+					bd = dd
+					best = o
+		if best:
+			best.state = "ram"
+			best.aggression = maxf(best.aggression, 0.9)
 
 
 func _clear(p: Vector3) -> bool:
@@ -830,7 +1046,7 @@ func _cleanup(pp: Vector3) -> void:
 	for i in wrecks.size():
 		var u: PoliceUnit = wrecks[i]
 		var far := u.car.global_position.distance_to(pp) > 160.0 and not _visible(u.car.global_position + Vector3.UP)
-		var sunk := u.car.in_water and u.wrecked_t > 4.0
+		var sunk := u.car.in_water and u.wrecked_t > 1.5
 		# (A wreck a pile-up shoved into a wall: cleared once out of view.)
 		var buried := u.wrecked_t > 1.0 and _inside_world(u.car) and not _visible(u.car.global_position + Vector3.UP)
 		if far or sunk or buried or (i < wrecks.size() - max_wrecks and u.wrecked_t > 4.0):
@@ -955,8 +1171,10 @@ func _heli_update() -> void:
 
 
 # ---------------------------------------------------------------- capture
+## Benchmarks / pressure tests (--nobust): the chase never ends.
+var no_bust := false
 func _bust_update(dt: float, pp: Vector3) -> void:
-	if busted_flag:
+	if busted_flag or no_bust:
 		return
 	var near := 0
 	for u in units:
@@ -975,6 +1193,48 @@ func _bust_update(dt: float, pp: Vector3) -> void:
 	if bust >= 1.0:
 		busted_flag = true
 		busted.emit()
+
+
+## Where the pressure comes from (benchmarks, tests): sampled 4x a second.
+##   samples       seconds sampled (x4)
+##   windshield    samples with a police car visible AHEAD within 140 m
+##   ahead / behind / side   car-samples of physical police within 150 m
+##   close_ahead / close_behind  units that first came within 14 m from that side
+var pressure := {"samples": 0, "windshield": 0, "ahead": 0, "behind": 0, "side": 0, "close_ahead": 0, "close_behind": 0}
+var _press_t := 0.0
+var _close_seen := {}
+
+
+func _sample_pressure(dt: float, pp: Vector3) -> void:
+	_press_t -= dt
+	if _press_t > 0.0:
+		return
+	_press_t = 0.25
+	pressure["samples"] += 1
+	var fwd := _player_heading()
+	var ws := false
+	for u in units:
+		if u.car == null or not u.alive() or u.state == "roadblock":
+			continue
+		var d := u.car.global_position - pp
+		d.y = 0.0
+		var dist := d.length()
+		if dist > 150.0 or dist < 0.1:
+			continue
+		var a := fwd.dot(d / dist)
+		if a > 0.35:
+			pressure["ahead"] += 1
+			if dist < 140.0 and not ws and _visible(u.car.global_position + Vector3.UP):
+				ws = true
+		elif a < -0.35:
+			pressure["behind"] += 1
+		else:
+			pressure["side"] += 1
+		if dist < 14.0 and not _close_seen.has(u.id):
+			_close_seen[u.id] = true
+			pressure["close_ahead" if a > 0.0 else "close_behind"] += 1
+	if ws:
+		pressure["windshield"] += 1
 
 
 func nearby_police(p: Vector3, r: float) -> int:

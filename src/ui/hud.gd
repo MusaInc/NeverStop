@@ -69,7 +69,25 @@ func bind(p_game: Node, p_player: Car, p_director: PursuitDirector, p_score: Sco
 		if h > 1:
 			_warning("HEAT %d" % h))
 	director.roadblock_spawned.connect(func(_p): _warning("ROADBLOCK AHEAD"))
+	director.ambush_launched.connect(_on_ambush)
 	director.spiked.connect(func(): _warning("TYRES SPIKED"); flash(UiStyle.RED))
+
+
+## A forward interception launched: one short banner naming what's coming
+## and from where (the chevrons then track it, see _draw_threats).
+func _on_ambush(kind: String, pos: Vector3, _at: Vector3) -> void:
+	if player == null:
+		return
+	var d := pos - player.global_position
+	d.y = 0.0
+	var f := -player.global_basis.z
+	f.y = 0.0
+	var side := ""
+	if d.length() > 1.0 and f.length() > 0.1:
+		var a := f.normalized().signed_angle_to(d.normalized(), Vector3.UP)  # + = left
+		side = "AHEAD" if absf(a) < 0.45 else ("LEFT" if a > 0.0 else "RIGHT")
+	var t: String = {"cutoff": "CUT-OFF", "pullout": "UNIT PULLING OUT", "tbone": "INTERCEPTOR", "oncoming": "HEAD-ON"}.get(kind, "INTERCEPTOR")
+	_warning("%s %s" % [t, side] if side != "" and side != "AHEAD" else "%s AHEAD" % t)
 
 
 ## A panel came off the player's car.
@@ -213,6 +231,8 @@ func _process(dt: float) -> void:
 				var kind: String = m[1]
 				if m[2] == "wrecked":
 					kind = "wreck"
+				elif m[2] == "ambush_go":
+					kind = "ambush"
 				elif not m[3]:
 					kind = "enroute"  # no car yet: a hollow ring, not a dot
 				ms.append([m[0], kind])
@@ -288,6 +308,8 @@ func _draw() -> void:
 	_draw_score(s, vp)
 	_draw_speed(s, vp)
 	_draw_bust(vp)
+	_draw_threats(vp)
+	_draw_drift(vp)
 	_draw_contracts(s)
 	_draw_coach(vp)
 	if arena:
@@ -295,7 +317,7 @@ func _draw() -> void:
 	if _done_pop_t > 0.0:
 		var a3 := clampf(_done_pop_t * 2.0, 0.0, 1.0)
 		var w3 := UiStyle.text_width(_done_pop, 22, "black")
-		var y3 := vp.y * 0.66
+		var y3 := vp.y * 0.42
 		UiStyle.pill(self, Rect2(vp.x * 0.5 - w3 * 0.5 - 20, y3 - 28, w3 + 40, 40), Color(UiStyle.AMBER, 0.9 * a3))
 		UiStyle.text(self, Vector2(vp.x * 0.5 - w3 * 0.5, y3), _done_pop, 22, Color(UiStyle.INK, a3), "black")
 	if _warn_t > 0.0:
@@ -405,7 +427,7 @@ func _draw_score(s: Rect2, vp: Vector2) -> void:
 		draw_rect(Rect2(r.position.x, r.end.y + 3, r.size.x * k, 3), UiStyle.AMBER)
 	# Event call-outs.
 	var y := s.position.y + 58
-	for e in _events.slice(0, 3):
+	for e in _events.slice(0, 2):
 		var age: float = e[3]
 		var a := clampf(1.0 - (age - 1.6) / 0.6, 0.0, 1.0)
 		var pop := 1.0 + maxf(0.0, 0.25 - age) * 1.6
@@ -552,6 +574,89 @@ func _draw_kit_keys(s: Rect2) -> void:
 			draw_rect(Rect2(r.position.x + 10, r.end.y - 5, (r.size.x - 20) * clampf(l[2], 0.0, 1.0), 2), UiStyle.AMBER)
 		UiStyle.text(self, r.position + Vector2(12, 21), t, 14, UiStyle.WHITE if l[1] else UiStyle.DIM, "black")
 		y -= 36
+
+
+## Interceptors on their way in: a flashing bracket round the car when it's
+## on screen, a chevron on the screen edge pointing at it when it isn't (so a
+## T-bone from a side street is never a surprise, sound on or off).
+func _draw_threats(vp: Vector2) -> void:
+	if director == null or director.ambush == null or game == null or game.camera == null:
+		return
+	var cam: Camera3D = game.camera.cam
+	if cam == null:
+		return
+	var blink := fmod(Time.get_ticks_msec() / 1000.0 * 4.0, 1.0) < 0.5
+	var col := UiStyle.RED if blink else UiStyle.BLUE
+	var ctr := vp * 0.5
+	for th in director.ambush.threats():
+		var p: Vector3 = th["pos"] + Vector3.UP * 1.0
+		var behind := cam.is_position_behind(p)
+		var sp := cam.unproject_position(p)
+		var on := not behind and Rect2(Vector2(40, 40), vp - Vector2(80, 80)).has_point(sp)
+		if on:
+			var dist := cam.global_position.distance_to(p)
+			var h := clampf(900.0 / maxf(dist, 1.0), 14.0, 70.0)
+			var r := Rect2(sp - Vector2(h, h * 0.7), Vector2(h * 2.0, h * 1.4))
+			var L := h * 0.5
+			for c in [[r.position, Vector2(1, 0), Vector2(0, 1)], [Vector2(r.end.x, r.position.y), Vector2(-1, 0), Vector2(0, 1)],
+					[Vector2(r.position.x, r.end.y), Vector2(1, 0), Vector2(0, -1)], [r.end, Vector2(-1, 0), Vector2(0, -1)]]:
+				draw_line(c[0], c[0] + c[1] * L, col, 3.0, true)
+				draw_line(c[0], c[0] + c[2] * L, col, 3.0, true)
+		else:
+			var dir := (sp - ctr)
+			if behind:
+				dir = -dir
+			if dir.length() < 1.0:
+				dir = Vector2(0, -1)
+			dir = dir.normalized()
+			# Onto an ellipse inside the safe area.
+			var e := Vector2(vp.x * 0.42, vp.y * 0.38)
+			var at := ctr + dir * e
+			var tip := at + dir * 18.0
+			var side := Vector2(-dir.y, dir.x) * 13.0
+			draw_colored_polygon(PackedVector2Array([tip, at + side, at - side]), col)
+			draw_polyline(PackedVector2Array([tip, at + side, at - side, tip]), Color(0, 0, 0, 0.6), 1.5, true)
+
+
+## Drift gauge (no sound needed): an arc under the car whose length is the
+## slide angle and whose side is the slide's direction, with the drift time;
+## the 360 is a ring that fills as the car comes round.
+var _drift_vis := 0.0
+var _drift_side_vis := 1.0
+func _draw_drift(vp: Vector2) -> void:
+	if player == null or arena:
+		return
+	var dt := get_process_delta_time()
+	var on := player.drift_amt > 0.3 or player.spin_active
+	_drift_vis = move_toward(_drift_vis, 1.0 if on else 0.0, dt * (6.0 if on else 3.0))
+	if _drift_vis <= 0.01:
+		return
+	var a := _drift_vis
+	# Round the speedometer (below the car, never over it).
+	var c := Vector2(vp.x * 0.5, _safe.end.y - 58.0)
+	if player.spin_active:
+		var r := 66.0
+		draw_arc(c, r, 0, TAU, 48, Color(0, 0, 0, 0.4 * a), 8.0, true)
+		var sgn := -1.0 if player.spin_side < 0.0 else 1.0
+		draw_arc(c, r, -PI / 2, -PI / 2 + sgn * TAU * player.spin_progress, 48, Color(UiStyle.AMBER, a), 6.0, true)
+		var t := "360"
+		var w := UiStyle.text_width(t, 22, "black")
+		UiStyle.text(self, c + Vector2(-w * 0.5, -r - 12), t, 22, Color(UiStyle.AMBER, a), "black")
+		return
+	if player.drift_side != 0.0:
+		_drift_side_vis = player.drift_side
+	var ang := clampf(absf(player.drift_angle) / deg_to_rad(55.0), 0.0, 1.0)
+	var r2 := 66.0
+	# Track, then the angle swept out from the top toward the slide's side.
+	draw_arc(c, r2, -PI / 2 - 1.0, -PI / 2 + 1.0, 32, Color(0, 0, 0, 0.35 * a), 7.0, true)
+	var sweep := ang * 1.0 * _drift_side_vis
+	draw_arc(c, r2, -PI / 2, -PI / 2 + sweep, 32, Color(UiStyle.AMBER, 0.95 * a), 5.0, true)
+	var tip := c + Vector2(cos(-PI / 2 + sweep), sin(-PI / 2 + sweep)) * r2
+	draw_circle(tip, 6.0, Color(UiStyle.WHITE, a))
+	var run: float = score.drift_run() if score and score.has_method("drift_run") else 0.0
+	var label := "DRIFT %.1fs" % run if run > 0.2 else "DRIFT"
+	var lw := UiStyle.text_width(label, 14, "black")
+	UiStyle.text(self, c + Vector2(-lw * 0.5, -r2 - 12), label, 14, Color(UiStyle.AMBER.lightened(0.3), a), "black")
 
 
 func _draw_bust(vp: Vector2) -> void:

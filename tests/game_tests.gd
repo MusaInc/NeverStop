@@ -159,6 +159,53 @@ func test_2_police_arrive_fairly() -> void:
 	check(bad == 0, "nobody appears in view or right next to the player")
 
 
+## Forward interception (2026-12): units are staged out of view on roads
+## feeding the player's likely routes, launched with a warning, and more of
+## the close encounters come through the windshield than from behind. A
+## U-turn stands down the staged ones it made pointless.
+func test_2e_forward_interception() -> void:
+	await _start(2)
+	var d: PursuitDirector = game.director
+	d.no_bust = true
+	d.audit.clear()
+	var launches := [0]
+	var cb := func(_k, _p, _a): launches[0] += 1
+	d.ambush_launched.connect(cb)
+	await _frames(60 * 80)
+	var st: Dictionary = d.ambush.stats
+	var stages := 0
+	var bad := 0
+	for a in d.audit:
+		if a[0] != "stage":
+			continue
+		stages += 1
+		if a[2] or float(a[1]) < AmbushPlanner.STAGE_MIN * 0.95:
+			bad += 1
+	var pr: Dictionary = d.pressure
+	note("ambush %s, not staged %s" % [st, d.ambush.fails])
+	note("pressure %s" % pr)
+	check(int(st["launched"]) >= 4, "interceptions launched over 80 s at heat 2 (%d)" % st["launched"])
+	check(launches[0] == int(st["launched"]), "every launch is announced to the HUD (%d / %d)" % [launches[0], st["launched"]])
+	check(stages > 0 and bad == 0, "staged out of view and away from the player (%d staged, %d bad)" % [stages, bad])
+	check(int(st["warn_short"]) == 0, "no contact sooner than %.1f s after its warning (%d)" % [AmbushPlanner.WARN_MIN, st["warn_short"]])
+	check(int(pr["close_ahead"]) >= int(pr["close_behind"]), "more close encounters from ahead than behind (%d vs %d)" % [pr["close_ahead"], pr["close_behind"]])
+	check(float(pr["ahead"]) > float(pr["behind"]), "more police ahead than behind on average (%d vs %d samples)" % [pr["ahead"], pr["behind"]])
+	# Abrupt U-turn: everything staged for the way they were going stands down.
+	var p: Car = game.player
+	var back := -p.global_basis.z
+	p.place(Transform3D(Basis.looking_at(-back, Vector3.UP), p.global_position + Vector3.UP * 0.3), -back * 20.0)
+	await _frames(60 * 2)
+	var stale := 0
+	for a in d.ambush.active:
+		if a["phase"] == "staged":
+			var to: Vector3 = (a["junction_pos"] as Vector3) - p.global_position
+			if to.dot(d._player_heading()) < -20.0:
+				stale += 1
+	check(stale == 0, "after a U-turn no unit waits at a junction behind the player (%d)" % stale)
+	d.ambush_launched.disconnect(cb)
+	d.no_bust = false
+
+
 func test_3_single_touch_is_not_a_bust() -> void:
 	await _start(2)
 	await _frames(60 * 8)
@@ -195,7 +242,16 @@ func test_5_retry_is_instant_and_clean() -> void:
 		await _frames(60 * 6)
 		game.director.busted.emit()
 		await _frames(60 * 5)
+	var t_restart := Time.get_ticks_msec()
 	await _start(1)
+	note("restart took %d ms wall (headless)" % (Time.get_ticks_msec() - t_restart))
+	# Nothing of the last chase carries over: attacks, the tail slot, the
+	# player's drift / spin, half-done dents.
+	check(game.director.ambush.active.is_empty(), "no ambush carried into the new run")
+	check(game.director._tail_id == -1, "tail attacker slot reset")
+	check(not game.player.drift_mode and not game.player.spin_active and game.player.spin_out_t <= 0.0, "player starts with no drift / spin state")
+	var pv := game.player.visual as CarVisual
+	check(pv == null or (pv._dent_task == -1 and pv._dent_pending.is_empty() and pv._detach_jobs.is_empty()), "no dent work pending on the fresh car")
 	await _frames(30)
 	# (The police pool keeps its cars between runs by design: counted apart,
 	# as in the long-session test.)
@@ -249,6 +305,10 @@ func test_8_street_furniture_breaks() -> void:
 				var clear := true
 				for c in game.civilians.active_cars():
 					if (c as Car).global_position.distance_to(p + Vector3(0, 0, 3)) < 8.0:
+						clear = false
+				# (police cars and wrecks too)
+				for u in game.director.units:
+					if u.car and is_instance_valid(u.car) and u.car.global_position.distance_to(p + Vector3(0, 0, 3)) < 8.0:
 						clear = false
 				if not clear:
 					continue
@@ -352,6 +412,7 @@ func test_9b_backgrounding_pauses_and_back_resumes() -> void:
 func test_z_long_session_stays_stable() -> void:
 	await _start(1)
 	await _frames(120)
+	var ms0 := await _wall_ms_per_frame(240)
 	var n0 := Performance.get_monitor(Performance.OBJECT_NODE_COUNT) - _pooled_nodes()
 	var mem0 := Performance.get_monitor(Performance.MEMORY_STATIC)
 	var peak_units := 0
@@ -368,6 +429,9 @@ func test_z_long_session_stays_stable() -> void:
 	# a fresh run with the fresh run we started from (same start, settled).
 	await _start(1)
 	await _frames(120)
+	var ms1 := await _wall_ms_per_frame(240)
+	note("fresh-run frame cost (wall, headless): %.2f ms at the start, %.2f ms after 5 min + restart" % [ms0, ms1])
+	check(ms1 < ms0 * 1.5 + 2.0, "no frame-time creep after a long session")
 	var pooled := _pooled_nodes()
 	var n1 := Performance.get_monitor(Performance.OBJECT_NODE_COUNT) - pooled
 	var mem1 := Performance.get_monitor(Performance.MEMORY_STATIC)
@@ -436,8 +500,8 @@ func test_2b_police_stay_sane() -> void:
 				counts["inside"] += 1
 				var col: Object = ins[0]["collider"]
 				note("unit %d %s at %s: inside %s (%s)" % [u.id, u.state, p.snapped(Vector3.ONE), col.name if col is Node else col, (col as Node).get_parent().name if col is Node and (col as Node).get_parent() else ""])
-			if u.state == "wrecked" or u.state == "roadblock":
-				continue
+			if u.state == "wrecked" or u.state == "roadblock" or u.state == "ambush_wait":
+				continue  # (parked on purpose: a roadblock, an interceptor waiting)
 			var nr: Dictionary = game.net.nearest(p, Vector3.ZERO, 40.0)
 			var off := (nr.is_empty() or float(nr["dist"]) > 18.0) and p.distance_to(pp) > 40.0
 			off_t[u.id] = off_t.get(u.id, 0.0) + 0.5 if off else 0.0
@@ -852,3 +916,9 @@ func _pooled_nodes() -> int:
 				n += 1 + car.find_children("*", "", true, false).size()
 	return n
 
+
+## Average wall-clock cost of the next n frames (headless, CPU only).
+func _wall_ms_per_frame(n: int) -> float:
+	var t0 := Time.get_ticks_usec()
+	await _frames(n)
+	return (Time.get_ticks_usec() - t0) / 1000.0 / n
