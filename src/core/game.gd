@@ -1175,8 +1175,20 @@ func recover_player() -> void:
 	camera.set_target(player, true)
 
 
+var _kitdemo_t := 0.0
+
+
 func _drive_bot(dt: float) -> void:
 	_bot_t -= dt
+	if args.has("kitdemo") and kit:
+		# Captures only: NOS in bursts, the dropper and hydraulics in turn.
+		_kitdemo_t += dt
+		player.nitro = fmod(_kitdemo_t, 4.0) < 2.2
+		if fmod(_kitdemo_t, 3.0) < dt:
+			if kit.has_drop() and kit.charges == 0:
+				kit.charges = kit.max_charges
+			if not kit.drop():
+				kit.jump()
 	if _bot_t <= 0.0 or (bot.remaining() < 15 and _bot_t < 5.0):
 		_bot_t = 1.5
 		var near := net.nearest(player.global_position, -player.global_basis.z, 40.0)

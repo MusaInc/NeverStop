@@ -45,6 +45,10 @@ const FINISH := {
 	"metal": ["brushed", 5.0, 0.25, 0.15, 0.4, 0.0],
 	"intake": ["grille", 10.0, 1.0, 0.4, 0.5, 0.0],
 	"exhaust": ["brushed", 6.0, 0.3, 0.3, 0.6, 0.0],
+	# Workshop kit (build_workshop_kit.py; box-projected UVs, 1 unit = 1 m).
+	"kit_steel": ["brushed", 2.5, 0.7, 0.35, 0.6, 0.0],
+	"kit_frame": ["plastic", 7.0, 0.5, 0.14, 0.45, 0.0],
+	"kit_bolt": ["brushed", 14.0, 0.2, 0.05, 0.3, 0.0],
 	"blade": ["plastic", 6.0, 0.3, 0.2, 0.4, 0.0],
 }
 

@@ -913,6 +913,7 @@ func _process(dt: float) -> void:
 		flares.rotation = Vector3(bp, 0.0, br)
 	if _mods:
 		_mods.rotation = Vector3(bp, 0.0, br)
+	_nitro_flames(dt, bp, br)
 	for f: Node3D in _frames:
 		if is_instance_valid(f):
 			f.rotation = Vector3(bp, 0.0, br)
@@ -1209,7 +1210,12 @@ func _shove_mods(c: Vector3, d: Vector3, amount: float, radius: float) -> void:
 	if _mods:
 		for ch in _mods.get_children():
 			var n3 := ch as Node3D
-			if n3 and n3.visible and n3.position.distance_to(c) < radius + 0.8:
+			if n3 == null:
+				continue
+			var centre := n3.position
+			if n3 is MeshInstance3D and (n3 as MeshInstance3D).mesh:
+				centre = n3.transform * (n3 as MeshInstance3D).mesh.get_aabb().get_center()
+			if n3 and n3.visible and centre.distance_to(c) < radius + 0.8:
 				n3.position += d * minf(amount * 0.22, 0.08)
 
 
@@ -2009,7 +2015,10 @@ func _detach_plate(part: String, normal: Vector3) -> void:
 	if n == null or not n.visible:
 		return
 	n.visible = false
-	_throw(n.mesh, [n.material_override], n.transform, normal, part)
+	var mats: Array = []
+	for i in n.mesh.get_surface_count():
+		mats.append(n.get_surface_override_material(i) if n.get_surface_override_material(i) else n.material_override)
+	_throw(n.mesh, mats, n.transform, normal, part)
 
 
 ## Debris: a recentered loose panel with a tight, grounded box collider,
@@ -2142,6 +2151,212 @@ func _build_mods() -> void:
 	_mods = Node3D.new()
 	_mods.name = "Mods"
 	add_child(_mods)
+	var kit := kit_meshes(String(spec["body"]))
+	if kit.is_empty():
+		_build_mods_primitive(ram, pl, spikes, rear)
+		return
+	# Fitted kit (tools/blender/build_workshop_kit.py): every piece was
+	# ray-cast onto this body, so it sits on the paint, not off it.
+	if ram > 0:
+		_kit_piece(kit, "ram_%d" % ram, "ram")
+	if pl > 0:
+		for k: String in Car.PLATES:
+			var mi := _kit_piece(kit, "%s_%d" % [k, pl], k)
+			if mi:
+				mi.visible = not _lost.has(k)
+		if pl >= 3:
+			_kit_piece(kit, "cage_3", "cage")
+	if rear != "":
+		_kit_piece(kit, "dropper_" + rear, "dropper")
+	if spikes > 0:
+		var hub: Mesh = kit_shared("spike_hub").get("spike_hub")
+		var tw: float = spec.get("tyre_w", 0.26)
+		var wr: float = spec["wheel_r"]
+		for i in _spins.size():
+			var mi := MeshInstance3D.new()
+			mi.name = "Spikes"
+			mi.mesh = hub
+			_kit_finish(mi)
+			var side := -1.0 if i % 2 == 0 else 1.0
+			mi.position = Vector3(side * tw * 0.5, 0, 0)
+			mi.scale = Vector3.ONE * wr
+			if side < 0.0:
+				mi.rotation.y = PI
+			_spins[i].add_child(mi)
+
+
+# ------------------------------------------------------------------ NOS flames
+var _flames: Array[MeshInstance3D] = []
+var _flame_root: Node3D
+var _flame_light: OmniLight3D
+var _flame_k := 0.0
+const FLAME_LEN := 1.25
+
+
+## Blue NOS flames out of each exhaust tip while nitro burns (built the first
+## time a car uses it); a little light on the road behind for the player.
+func _nitro_flames(dt: float, bp: float, br: float) -> void:
+	var on := car.nitro and car.nitro_amount > 0.0 and not car.disabled and not _showroom
+	if not on and _flame_k <= 0.0:
+		return
+	_flame_k = move_toward(_flame_k, 1.0 if on else 0.0, dt * (9.0 if on else 4.0))
+	if _flame_root == null:
+		_flame_root = Node3D.new()
+		_flame_root.name = "NosFlames"
+		add_child(_flame_root)
+		var tips := exhaust_tips(String(car.spec["body"]))
+		if tips.is_empty():
+			var sz: Vector3 = car.spec["size"]
+			tips = [Vector3(sz.x * 0.3, float(car.spec["ride"]) + 0.2, sz.z * 0.5)]
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.0
+		cone.bottom_radius = 0.13
+		cone.height = FLAME_LEN
+		cone.radial_segments = 10
+		cone.rings = 3
+		for i in tips.size():
+			var mi := MeshInstance3D.new()
+			mi.mesh = cone
+			var m := ShaderMaterial.new()
+			m.shader = preload("res://src/vehicle/nos_flame.gdshader")
+			m.set_shader_parameter("seed", float(i) + randf())
+			m.set_shader_parameter("len_m", FLAME_LEN)
+			mi.material_override = m
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			# Cone along +Y -> pointing back (+Z), base on the pipe; the
+			# pivot at the tip stretches it.
+			var pivot := Node3D.new()
+			pivot.position = (tips[i] as Vector3) + Vector3(0, 0, 0.02)
+			_flame_root.add_child(pivot)
+			mi.rotation.x = PI * 0.5
+			mi.position = Vector3(0, 0, FLAME_LEN * 0.5)
+			pivot.add_child(mi)
+			_flames.append(mi)
+		if car.role == "player":
+			_flame_light = OmniLight3D.new()
+			_flame_light.light_color = Color(0.45, 0.6, 1.0)
+			_flame_light.omni_range = 5.0
+			_flame_light.shadow_enabled = false
+			_flame_light.position = (tips[0] as Vector3) + Vector3(0, 0.1, 0.6)
+			_flame_root.add_child(_flame_light)
+	_flame_root.rotation = Vector3(bp, 0.0, br)
+	_flame_root.visible = _flame_k > 0.0
+	var spd := clampf(absf(car.forward_speed) / 40.0, 0.0, 1.0)
+	for i in _flames.size():
+		var f := _flames[i]
+		var j := 0.85 + 0.3 * sin(_t * 53.0 + i * 2.1) * sin(_t * 17.0 + i)
+		var len_k := maxf((0.55 + 0.6 * spd) * j * _flame_k, 0.01)
+		(f.get_parent() as Node3D).scale = Vector3(0.7 + 0.3 * _flame_k, 0.7 + 0.3 * _flame_k, len_k)
+		(f.material_override as ShaderMaterial).set_shader_parameter("power", _flame_k)
+	if _flame_light:
+		_flame_light.light_energy = 1.6 * _flame_k * (0.8 + 0.2 * sin(_t * 41.0))
+
+
+# ------------------------------------------------------------------ fitted kit
+const KIT_DIR := "res://assets/vehicles/kit/"
+static var _kit_cache := {}
+static var _kit_meta := {}
+static var _kit_mats := {}
+
+
+## Kit pieces fitted to one body: {object name: Mesh}; empty if none built.
+static func kit_meshes(body_name: String) -> Dictionary:
+	if _kit_cache.has(body_name):
+		return _kit_cache[body_name]
+	var out := {}
+	var path := KIT_DIR + body_name + ".glb"
+	if ResourceLoader.exists(path):
+		var n := (load(path) as PackedScene).instantiate()
+		for mi: MeshInstance3D in n.find_children("*", "MeshInstance3D", true, false):
+			out[String(mi.name)] = mi.mesh
+		n.free()
+	_kit_cache[body_name] = out
+	return out
+
+
+## Shared kit models (spike_hub, caltrop, mine).
+static func kit_shared(file: String) -> Dictionary:
+	return kit_meshes(file)
+
+
+## Exhaust tips of a body (car-local), for NOS flames.
+static func exhaust_tips(body_name: String) -> Array:
+	if _kit_meta.is_empty():
+		var f := FileAccess.open(KIT_DIR + "kit.json", FileAccess.READ)
+		_kit_meta = JSON.parse_string(f.get_as_text()) if f else {}
+		if _kit_meta == null or _kit_meta.is_empty():
+			_kit_meta = {"_": {}}
+	var out: Array = []
+	for t: Array in (_kit_meta.get(body_name, {}) as Dictionary).get("exhaust", []):
+		out.append(Vector3(t[0], t[1], t[2]))
+	return out
+
+
+## Kit finishes: brushed gunmetal plate, black powder-coat tube, bright bolts
+## (the car_surface shader with the shared detail maps), lit lenses, and
+## hazard chevrons.
+static func kit_mat(name: String) -> Material:
+	if _kit_mats.has(name):
+		return _kit_mats[name]
+	var m: Material
+	match name:
+		"hazard":
+			var h := ShaderMaterial.new()
+			h.shader = preload("res://src/vehicle/hazard.gdshader")
+			m = h
+		"kit_lamp", "kit_amber", "kit_red":
+			var e := StandardMaterial3D.new()
+			var c := Color(1.0, 0.96, 0.88) if name == "kit_lamp" else (Color(1.0, 0.5, 0.05) if name == "kit_amber" else Color(1.0, 0.06, 0.03))
+			e.albedo_color = c
+			e.roughness = 0.08
+			e.emission_enabled = true
+			e.emission = c
+			e.emission_energy_multiplier = 1.6 if name == "kit_lamp" else 2.4
+			m = e
+		_:
+			var b := StandardMaterial3D.new()
+			match name:
+				"kit_frame":
+					b.albedo_color = Color(0.045, 0.046, 0.05)
+					b.roughness = 0.42
+					b.metallic = 0.25
+				"kit_bolt":
+					# Bright machined steel, rough enough not to mirror the sky blue.
+					b.albedo_color = Color(0.66, 0.65, 0.63)
+					b.roughness = 0.36
+					b.metallic = 0.9
+				_:
+					# Raw gunmetal: lighter than any paint's shadow side, so the
+					# kit reads from the chase camera behind the car.
+					b.albedo_color = Color(0.36, 0.37, 0.385)
+					b.roughness = 0.42
+					b.metallic = 0.7
+			m = VehicleTex.surface(name if name in ["kit_frame", "kit_bolt"] else "kit_steel", b, "")
+	_kit_mats[name] = m
+	return m
+
+
+func _kit_finish(mi: MeshInstance3D) -> void:
+	for s in mi.mesh.get_surface_count():
+		var src := mi.mesh.surface_get_material(s)
+		mi.set_surface_override_material(s, kit_mat(src.resource_name.get_slice(".", 0) if src else "kit_steel"))
+
+
+func _kit_piece(kit: Dictionary, key: String, node_name: String) -> MeshInstance3D:
+	var mesh: Mesh = kit.get(key)
+	if mesh == null:
+		return null
+	var mi := MeshInstance3D.new()
+	mi.name = node_name
+	mi.mesh = mesh
+	_kit_finish(mi)
+	_mods.add_child(mi)
+	return mi
+
+
+## The old primitive kit, for bodies without a fitted kit file.
+func _build_mods_primitive(ram: int, pl: int, spikes: int, rear: String) -> void:
+	var spec := car.spec
 	var pr := profile(spec["body"], load_mesh(spec["body"]))
 	var aabb: AABB = pr["aabb"]
 	var y0 := aabb.position.y

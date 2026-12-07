@@ -77,6 +77,8 @@ func jump() -> bool:
 		return false
 	if audio:
 		audio.play("hydraulic", -2.0)
+	if fx:
+		fx.jump_blast(car)
 	used.emit("jump")
 	return true
 
@@ -97,7 +99,10 @@ func drop() -> bool:
 	if h:
 		at = h["position"]
 	var node: Node3D = _caltrops(at, back) if rear == "caltrops" else _mine(at)
-	_drops.append({"kind": rear, "node": node, "t": 0.0, "pos": at})
+	var d := {"kind": rear, "node": node, "t": 0.0, "pos": at}
+	# They leave the hopper under the bumper and land where they rest.
+	d["from"] = node.to_local(car.global_transform * Vector3(0, float(car.spec["ride"]) + 0.25, size.z * 0.5))
+	_drops.append(d)
 	while _drops.size() > MAX_DROPS:
 		var old: Dictionary = _drops.pop_front()
 		if is_instance_valid(old["node"]):
@@ -126,11 +131,17 @@ func _physics_process(dt: float) -> void:
 		if d["t"] > life:
 			node.queue_free()
 			continue
+		if float(d["t"]) < SPILL_T + 0.05:
+			_spill(d)
 		if d["kind"] == "mines":
 			# Blink faster as it arms; then wait for a police car.
 			var lamp := node.get_node_or_null("Lamp") as MeshInstance3D
 			if lamp:
 				lamp.visible = fmod(d["t"] * (2.0 if d["t"] > MINE_ARM else 8.0), 1.0) < 0.5
+			var ring := node.get_node_or_null("Sensor") as MeshInstance3D
+			if ring:
+				ring.visible = d["t"] > MINE_ARM
+				(ring.material_override as ShaderMaterial).set_shader_parameter("k", 0.5 + 0.5 * sin(float(d["t"]) * 6.0))
 			if d["t"] > MINE_ARM:
 				var victim := _police_near(d["pos"], MINE_R)
 				if victim:
@@ -143,6 +154,8 @@ func _physics_process(dt: float) -> void:
 				if cc.puncture < 1.0 and _in_strip(cc.global_position, d):
 					cc.puncture = 1.0
 					cc.grip_loss = 0.8
+					if fx:
+						fx.tyre_burst(cc)
 					hit.emit("caltrops", cc)
 		keep.append(d)
 	_drops = keep
@@ -210,30 +223,10 @@ func _explode(at: Vector3, victim: Car) -> void:
 
 
 # ------------------------------------------------------------------ props
-static var _mats := {}
-
-
-static func _m(kind: String) -> Material:
-	if _mats.has(kind):
-		return _mats[kind]
-	var m := StandardMaterial3D.new()
-	match kind:
-		"steel":
-			m.albedo_color = Color(0.2, 0.2, 0.22)
-			m.metallic = 0.8
-			m.roughness = 0.35
-		"hazard":
-			m.albedo_color = Color(0.95, 0.65, 0.05)
-			m.emission_enabled = true
-			m.emission = Color(0.95, 0.55, 0.05)
-			m.emission_energy_multiplier = 0.5
-		"lamp":
-			m.albedo_color = Color(1.0, 0.1, 0.05)
-			m.emission_enabled = true
-			m.emission = Color(1.0, 0.1, 0.05)
-			m.emission_energy_multiplier = 4.0
-	_mats[kind] = m
-	return m
+## Models from tools/blender/build_workshop_kit.py (kit/caltrop.glb,
+## kit/mine.glb); finishes shared with the car kit (CarVisual.kit_mat).
+const SPILL_T := 0.32
+const N_CALTROPS := 36
 
 
 func _caltrops(at: Vector3, back: Vector3) -> Node3D:
@@ -243,25 +236,32 @@ func _caltrops(at: Vector3, back: Vector3) -> Node3D:
 	root.global_transform = Transform3D(Basis.looking_at(back, Vector3.UP), at + Vector3.UP * 0.02)
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
-	var spike := PrismMesh.new()
-	spike.size = Vector3(0.12, 0.16, 0.12)
-	mm.mesh = spike
-	mm.instance_count = 40
+	mm.mesh = CarVisual.kit_shared("caltrop").get("caltrop")
+	mm.instance_count = N_CALTROPS
 	var r := RandomNumberGenerator.new()
-	for i in 40:
-		mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, r.randf() * TAU), Vector3(r.randf_range(-2.4, 2.4), 0.08, r.randf_range(-1.4, 1.4))))
+	var rest: Array[Transform3D] = []
+	for i in N_CALTROPS:
+		# Denser in the middle of the strip, a few strays.
+		var x := r.randfn(0.0, 1.0) * 1.1
+		var z := r.randf_range(-1.4, 1.4)
+		var t := Transform3D(Basis(Vector3.UP, r.randf() * TAU).scaled(Vector3.ONE * r.randf_range(1.9, 2.4)), Vector3(clampf(x, -2.5, 2.5), 0.08, z))
+		rest.append(t)
+		mm.set_instance_transform(i, t)
 	var mmi := MultiMeshInstance3D.new()
+	mmi.name = "Spikes"
 	mmi.multimesh = mm
-	mmi.material_override = _m("steel")
+	mmi.material_override = CarVisual.kit_mat("kit_bolt")
 	root.add_child(mmi)
-	# Hazard tape so the player can see what they left behind.
-	for z in [-1.5, 1.5]:
+	root.set_meta("rest", rest)
+	# Hazard edges so the player can see the strip they left.
+	for z in [-1.55, 1.55]:
 		var bar := MeshInstance3D.new()
 		var bm := BoxMesh.new()
-		bm.size = Vector3(5.0, 0.03, 0.12)
+		bm.size = Vector3(5.0, 0.02, 0.1)
 		bar.mesh = bm
-		bar.position = Vector3(0, 0.02, z)
-		bar.material_override = _m("hazard")
+		bar.position = Vector3(0, 0.012, z)
+		bar.material_override = CarVisual.kit_mat("hazard")
+		bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(bar)
 	return root
 
@@ -271,23 +271,62 @@ func _mine(at: Vector3) -> Node3D:
 	root.name = "Mine"
 	get_parent().add_child(root)
 	root.global_position = at
+	root.rotation.y = randf() * TAU
+	var parts := CarVisual.kit_shared("mine")
 	var body := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = 0.35
-	cm.bottom_radius = 0.45
-	cm.height = 0.16
-	cm.radial_segments = 16
-	body.mesh = cm
-	body.position.y = 0.08
-	body.material_override = _m("steel")
+	body.name = "Body"
+	body.mesh = parts.get("mine")
+	if body.mesh:
+		for i in body.mesh.get_surface_count():
+			var src := body.mesh.surface_get_material(i)
+			body.set_surface_override_material(i, CarVisual.kit_mat(src.resource_name.get_slice(".", 0) if src else "kit_steel"))
 	root.add_child(body)
 	var lamp := MeshInstance3D.new()
 	lamp.name = "Lamp"
-	var sm := SphereMesh.new()
-	sm.radius = 0.09
-	sm.height = 0.18
-	lamp.mesh = sm
-	lamp.position.y = 0.2
-	lamp.material_override = _m("lamp")
-	root.add_child(lamp)
+	lamp.mesh = parts.get("mine_lamp")
+	lamp.material_override = CarVisual.kit_mat("kit_red")
+	body.add_child(lamp)
+	# The sensor ring: exactly the trigger radius, shown once armed.
+	var ring := MeshInstance3D.new()
+	ring.name = "Sensor"
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(MINE_R * 2.0, MINE_R * 2.0)
+	ring.mesh = pm
+	var m := ShaderMaterial.new()
+	m.shader = preload("res://src/fx/fx_ring.gdshader")
+	m.set_shader_parameter("mode", 2)
+	m.set_shader_parameter("tint", Color(1.0, 0.12, 0.06, 0.8))
+	ring.material_override = m
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	ring.position.y = 0.05
+	ring.visible = false
+	root.add_child(ring)
 	return root
+
+
+## Drop animation: caltrops scatter out of the hopper in a spray; a mine
+## falls from the hopper to the road.
+func _spill(d: Dictionary) -> void:
+	var node: Node3D = d["node"]
+	var from: Vector3 = d.get("from", Vector3.ZERO)
+	var k := clampf(float(d["t"]) / SPILL_T, 0.0, 1.0)
+	if d["kind"] == "caltrops":
+		var mmi := node.get_node_or_null("Spikes") as MultiMeshInstance3D
+		var rest: Array = node.get_meta("rest", [])
+		if mmi == null or rest.is_empty():
+			return
+		var mm := mmi.multimesh
+		for i in rest.size():
+			var t: Transform3D = rest[i]
+			# Each one leaves a little later and arcs to its spot.
+			var ki := clampf((k - (i % 7) * 0.06) / 0.6, 0.0, 1.0)
+			var p := from.lerp(t.origin, ki)
+			p.y += sin(ki * PI) * 0.35
+			var spin := Basis(Vector3(1, 0, 0.4).normalized(), (1.0 - ki) * (6.0 + i % 5))
+			mm.set_instance_transform(i, Transform3D(t.basis * spin, p))
+	else:
+		var body := node.get_node_or_null("Body") as Node3D
+		if body == null:
+			return
+		var y := lerpf(maxf(from.y, 0.3), 0.0, k * k)
+		body.position = Vector3(lerpf(from.x, 0.0, k), y, lerpf(from.z, 0.0, k))

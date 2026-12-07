@@ -253,6 +253,7 @@ func _process(dt: float) -> void:
 	sparks.step(dt)
 	fire.step(dt)
 	_step_ripples(dt)
+	_step_ground(dt)
 	# Debris lifecycle: freeze settled chunks (0 physics CPU on iOS) and
 	# smoothly sink/shrink expired or distant chunks before freeing.
 	var keep: Array = []
@@ -652,7 +653,125 @@ func water_disturb(at: Vector3, vel: Vector3, obj_scale := 0.4, dt := 0.016) -> 
 
 
 ## A mine going off: a fireball, a ring of sparks and a column of smoke.
+# ------------------------------------------------------------------ ground FX
+## Short-lived ground decals and lights for the battle kit: shockwave rings,
+## scorch marks, explosion flashes. [{node, t, life, kind, mat}]
+var _ground: Array = []
+const RING_SHADER := preload("res://src/fx/fx_ring.gdshader")
+const MAX_SCORCH := 6
+
+
+func ground_ring(at: Vector3, radius: float, life: float, tint: Color) -> void:
+	_ground_decal(at, radius, life, 0, tint)
+
+
+func _ground_decal(at: Vector3, radius: float, life: float, mode: int, tint := Color.WHITE) -> MeshInstance3D:
+	if mode == 1:
+		var n := 0
+		for g: Dictionary in _ground:
+			if int(g["kind"]) == 1:
+				n += 1
+		if n >= MAX_SCORCH:
+			for g: Dictionary in _ground:
+				if int(g["kind"]) == 1:
+					g["t"] = maxf(float(g["t"]), float(g["life"]) - 1.0)
+					break
+	var mi := MeshInstance3D.new()
+	var q := PlaneMesh.new()
+	q.size = Vector2(radius * 2.0, radius * 2.0)
+	mi.mesh = q
+	var m := ShaderMaterial.new()
+	m.shader = RING_SHADER
+	m.set_shader_parameter("mode", mode)
+	m.set_shader_parameter("tint", tint)
+	m.render_priority = 1
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+	mi.global_position = at + Vector3.UP * (0.03 if mode == 1 else 0.06)
+	_ground.append({"node": mi, "t": 0.0, "life": life, "kind": mode, "mat": m})
+	return mi
+
+
+func _flash(at: Vector3, energy: float, rng: float, life: float, col: Color) -> void:
+	var l := OmniLight3D.new()
+	l.light_color = col
+	l.omni_range = rng
+	l.light_energy = energy
+	l.shadow_enabled = false
+	add_child(l)
+	l.global_position = at
+	_ground.append({"node": l, "t": 0.0, "life": life, "kind": 9, "e0": energy})
+
+
+func _step_ground(dt: float) -> void:
+	if _ground.is_empty():
+		return
+	var keep: Array = []
+	for g: Dictionary in _ground:
+		var n = g["node"]
+		if not is_instance_valid(n):
+			continue
+		g["t"] = float(g["t"]) + dt
+		var k := clampf(float(g["t"]) / float(g["life"]), 0.0, 1.0)
+		if k >= 1.0:
+			(n as Node).queue_free()
+			continue
+		match int(g["kind"]):
+			0:
+				(g["mat"] as ShaderMaterial).set_shader_parameter("k", 1.0 - pow(1.0 - k, 2.2))
+			1:
+				(g["mat"] as ShaderMaterial).set_shader_parameter("k", 1.0 - smoothstep(0.75, 1.0, k))
+			9:
+				(n as OmniLight3D).light_energy = float(g["e0"]) * pow(1.0 - k, 2.0)
+		keep.append(g)
+	_ground = keep
+
+
+## Hydraulics: a blast of air off the road under each wheel, grit kicked
+## out sideways, a dust ring.
+func jump_blast(c: Car) -> void:
+	var up := c.global_basis.y
+	var ground := c.global_position
+	for i in 4:
+		var p := c.wheel_contact_point(i) if c.wheel_contact(i) else c.global_transform * c.wheel_local(i)
+		ground = p if i == 0 else ground.lerp(p, 1.0 / (i + 1))
+		var out := (p - c.global_position)
+		out.y = 0.0
+		out = out.normalized()
+		for k in 4:
+			var v := out * _rng.randf_range(3.0, 6.5) + Vector3(_rng.randf_range(-1, 1), _rng.randf_range(0.3, 1.2), _rng.randf_range(-1, 1))
+			smoke.emit(p + Vector3.UP * 0.15, v, _rng.randf_range(0.6, 1.1), 0.5, 2.2, Color(0.72, 0.68, 0.62, 0.32))
+		for k in 3:
+			sparks.emit(p + Vector3.UP * 0.05, out * _rng.randf_range(2.0, 5.0) + up * _rng.randf_range(1.0, 3.0), 0.25, 0.06, 0.02, Color(1.0, 0.8, 0.45, 1.0))
+	ground_ring(ground, 4.2, 0.45, Color(0.85, 0.82, 0.76, 0.55))
+
+
+## A police tyre shredded by caltrops: a burst of rubber smoke and sparks.
+func tyre_burst(c: Car) -> void:
+	for i in 4:
+		if not c.wheel_contact(i):
+			continue
+		var p := c.wheel_contact_point(i)
+		for k in 3:
+			smoke.emit(p + Vector3.UP * 0.2, -c.linear_velocity * 0.15 + Vector3(_rng.randf_range(-1.5, 1.5), _rng.randf_range(0.5, 1.6), _rng.randf_range(-1.5, 1.5)),
+				_rng.randf_range(0.7, 1.3), 0.5, 2.0, Color(0.3, 0.3, 0.31, 0.45))
+		for k in 5:
+			sparks.emit(p + Vector3.UP * 0.05, -c.linear_velocity * 0.2 + Vector3(_rng.randf_range(-3, 3), _rng.randf_range(1, 3.5), _rng.randf_range(-3, 3)),
+				0.35, 0.08, 0.02, Color(1.0, 0.72, 0.32, 1.0))
+
+
 func explosion(at: Vector3) -> void:
+	# Flash, shockwave, scorch, debris (then the fireball below).
+	_flash(at + Vector3.UP * 1.2, 9.0, 18.0, 0.45, Color(1.0, 0.62, 0.3))
+	ground_ring(at, 11.0, 0.55, Color(1.0, 0.8, 0.55, 0.7))
+	_ground_decal(at, 3.2, 28.0, 1)
+	for i in 5:
+		var dir := Vector3(_rng.randf_range(-1, 1), 0.0, _rng.randf_range(-1, 1)).normalized()
+		_chunk(at, dir, 30.0, Color(0.08, 0.08, 0.085))
+	for i in 18:
+		var v := Vector3(_rng.randf_range(-1, 1), _rng.randf_range(0.6, 1.6), _rng.randf_range(-1, 1)).normalized() * _rng.randf_range(6.0, 11.0)
+		fire.emit(at + Vector3.UP * 0.6, v, _rng.randf_range(0.25, 0.5), 0.5, 0.1, Color(1.0, _rng.randf_range(0.6, 0.85), 0.25, 1.0))
 	for i in 40:
 		var v := Vector3(_rng.randf_range(-1, 1), _rng.randf_range(0.2, 1.2), _rng.randf_range(-1, 1)).normalized() * _rng.randf_range(4.0, 13.0)
 		sparks.emit(at + Vector3.UP * 0.4, v, _rng.randf_range(0.4, 0.9), 0.16, 0.04, Color(1.0, _rng.randf_range(0.55, 0.85), 0.3, 1.0))
