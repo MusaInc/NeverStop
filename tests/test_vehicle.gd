@@ -213,6 +213,9 @@ func test_panels_fall_off_engine_never_dies(t) -> void:
 	car.add_child(visual)
 	visual.setup(car)
 	car.visual = visual
+	# (Game builds this when a run starts; without it the first dents and
+	# panels wait for the off-thread build instead of stalling a frame.)
+	CarVisual.warm_dent_cache(String(car.spec["body"]), CarVisual.load_mesh(String(car.spec["body"])))
 	var lost: Array = []
 	car.part_lost.connect(func(p, _a, _n): lost.append(p))
 	await DriveBench.frames(get_tree(), 30)

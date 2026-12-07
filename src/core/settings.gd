@@ -15,17 +15,17 @@ const PRESETS := {
 	Quality.LOW: {
 		"fps": 30, "render_scale": 0.8, "pixels": 1.2e6, "shadows": false, "view_distance": 650.0, "fsr": true, "shadow_map": 2048,
 		"msaa": Viewport.MSAA_DISABLED, "fog": true, "props": 0.5, "traffic": 0.5, "glow": false,
-		"civilians": 14, "cars_near": 12, "debris": 24, "lights": 2,
+		"civilians": 14, "cars_near": 12, "debris": 24, "lights": 2, "lod": 3.0,
 	},
 	Quality.MEDIUM: {
 		"fps": 60, "render_scale": 1.0, "pixels": 2.0e6, "shadows": true, "view_distance": 900.0, "fsr": false, "shadow_map": 4096,
 		"msaa": Viewport.MSAA_4X, "fog": true, "props": 0.8, "traffic": 0.75, "glow": true,
-		"civilians": 22, "cars_near": 18, "debris": 48, "lights": 4,
+		"civilians": 22, "cars_near": 18, "debris": 48, "lights": 4, "lod": 2.0,
 	},
 	Quality.HIGH: {
 		"fps": 60, "render_scale": 1.0, "pixels": 2.8e6, "shadows": true, "view_distance": 1200.0, "fsr": false, "shadow_map": 4096,
 		"msaa": Viewport.MSAA_4X, "fog": true, "props": 1.0, "traffic": 1.0, "glow": true,
-		"civilians": 30, "cars_near": 24, "debris": 80, "lights": 6,
+		"civilians": 30, "cars_near": 24, "debris": 80, "lights": 6, "lod": 1.25,
 	},
 }
 
@@ -119,6 +119,10 @@ func apply() -> void:
 		vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if stylised and p["msaa"] != Viewport.MSAA_DISABLED else Viewport.SCREEN_SPACE_AA_DISABLED
 		# Sharper anisotropic filtering of textures seen at grazing angles (roads).
 		vp.anisotropic_filtering_level = Viewport.ANISOTROPY_8X if quality != Quality.LOW else Viewport.ANISOTROPY_2X
+		# Mesh LOD switch (screen-space error in px): the WorldState meshes
+		# carry importer LODs; at chase-camera distances the coarser ones are
+		# indistinguishable, so pick them sooner below High.
+		vp.mesh_lod_threshold = float(p.get("lod", 1.0))
 		RenderingServer.directional_shadow_atlas_set_size(int(p.get("shadow_map", 2048)), true)
 	changed.emit()
 

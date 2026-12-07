@@ -39,3 +39,21 @@ static func report(frames: int) -> void:
 	keys.sort_custom(func(a, b): return _acc[a] > _acc[b])
 	for k in keys:
 		print("PROF %-22s %8.3f ms/frame  (%d calls)" % [k, _acc[k] / 1000.0 / maxf(frames, 1), _n[k]])
+
+
+static var _snap := {}
+
+
+## Sections that took the most time since the last call (spike attribution).
+static func top_since_last(n := 4) -> String:
+	var parts: Array = []
+	for k in _acc:
+		var d: int = _acc[k] - int(_snap.get(k, 0))
+		if d > 2000:
+			parts.append([d, k])
+	_snap = _acc.duplicate()
+	parts.sort_custom(func(a, b): return a[0] > b[0])
+	var out := []
+	for p in parts.slice(0, n):
+		out.append("%s %.0f" % [p[1], p[0] / 1000.0])
+	return ", ".join(out)

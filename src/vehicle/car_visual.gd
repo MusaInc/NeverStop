@@ -535,6 +535,67 @@ func setup(p_car: Car) -> void:
 	car.damaged.connect(_on_damaged)
 	if auto_dent:
 		car.impact.connect(_auto_dent)
+	if car.role != "player" and car.role != "display":
+		_use_shadow_proxy.call_deferred()
+
+
+## Shadows (perf pass 2026-12): every car used to cast its full body (~43k
+## triangles on the WorldState meshes) and four 4k-triangle wheels into the
+## sun's shadow map – a million primitives and ~240 draws in a busy chase,
+## for shadows that read as a dark rounded block under a car at chase-camera
+## distance. Other cars now cast from a two-box proxy (lower body + cabin,
+## 24 triangles); your own car keeps its exact shadow.
+static var _proxy_cache := {}
+var shadow_proxy: MeshInstance3D
+
+
+func _use_shadow_proxy() -> void:
+	if shadow_proxy or not is_inside_tree():
+		return
+	_shadows_off(self)
+	var spec := car.spec
+	var size: Vector3 = spec.get("size", Vector3(1.8, 1.4, 4.5))
+	var ride := float(spec.get("ride", 0.16))
+	var key := "%.2f_%.2f_%.2f_%.2f" % [size.x, size.y, size.z, ride]
+	if not _proxy_cache.has(key):
+		_proxy_cache[key] = _proxy_mesh(size, ride)
+	shadow_proxy = MeshInstance3D.new()
+	shadow_proxy.name = "ShadowProxy"
+	shadow_proxy.mesh = _proxy_cache[key]
+	shadow_proxy.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+	add_child(shadow_proxy)
+
+
+## Everything under `n` stops casting (the proxy casts instead). Parts added
+## later (debris, decals, mods) are created without shadows or are tiny.
+static func _shadows_off(n: Node) -> void:
+	for c in n.find_children("*", "GeometryInstance3D", true, false):
+		(c as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+static func _proxy_mesh(size: Vector3, ride: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var hw := size.x * 0.48
+	var hl := size.z * 0.48
+	var y0 := ride + 0.05
+	var y1 := ride + size.y * 0.55
+	var y2 := ride + size.y * 0.97
+	_box(st, Vector3(-hw, y0, -hl), Vector3(hw, y1, hl))
+	_box(st, Vector3(-hw * 0.84, y1, -hl * 0.38), Vector3(hw * 0.84, y2, hl * 0.62))
+	var m := st.commit()
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.surface_set_material(0, mat)
+	return m
+
+
+static func _box(st: SurfaceTool, a: Vector3, b: Vector3) -> void:
+	var c := [Vector3(a.x, a.y, a.z), Vector3(b.x, a.y, a.z), Vector3(b.x, b.y, a.z), Vector3(a.x, b.y, a.z),
+		Vector3(a.x, a.y, b.z), Vector3(b.x, a.y, b.z), Vector3(b.x, b.y, b.z), Vector3(a.x, b.y, b.z)]
+	for f in [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [3, 7, 6, 2], [0, 4, 7, 3], [1, 2, 6, 5]]:
+		st.add_vertex(c[f[0]]); st.add_vertex(c[f[1]]); st.add_vertex(c[f[2]])
+		st.add_vertex(c[f[0]]); st.add_vertex(c[f[2]]); st.add_vertex(c[f[3]])
 
 
 ## Localised deformation from the impact itself: depth and spread grow with
@@ -830,6 +891,10 @@ func _process(dt: float) -> void:
 		_ground_shadow(dt)
 	_t += dt
 	_dent_cooldown -= dt
+	if _dent_task != -1:
+		_poll_dent()
+	if not _detach_jobs.is_empty():
+		_poll_detach()
 	_tick_debris(dt, get_viewport().get_camera_3d())
 	for i in 4:
 		var p := wheels[i]
@@ -936,15 +1001,20 @@ func dent(world_at: Vector3, dir: Vector3, amount: float, radius := 0.9) -> void
 		if Engine.get_physics_frames() == _dent_frame:
 			return
 		var path := String(car.spec["body"])
-		if not _dent_cache.has(path):
+		if not _deformed and not _dent_cache.has(path):
 			warm_dent_cache_async(path, load_mesh(path))
 			return
 		_dent_frame = Engine.get_physics_frames()
+	elif car != null and not _deformed and not _dent_cache.has(String(car.spec["body"])):
+		# Your car: never skip the dent – it lands once the data is ready.
+		var p2 := String(car.spec["body"])
+		warm_dent_cache_async(p2, load_mesh(p2), dent.bind(world_at, dir, amount, radius))
+		return
 	_dent_cooldown = 0.12
 	var inv := body.global_transform.affine_inverse()
 	var c := inv * world_at
 	var d := (inv.basis * dir).normalized()
-	_dent_local(c, d, amount, radius)
+	_dent_async(c, d, amount, radius)
 	if dent_log.size() >= DENT_LOG_MAX:
 		dent_log.remove_at(0)
 	dent_log.append([c, d, amount, radius])
@@ -955,75 +1025,186 @@ func _dent_local(c: Vector3, d: Vector3, amount: float, radius: float) -> void:
 		return
 	Prof.begin("dent")
 	_ensure_copy()
-	var r2 := radius * radius
-	var size: Vector3 = car.spec["size"]
-	var aabb := body.mesh.get_aabb()
-	var body_center := Vector3(0.0, aabb.position.y + aabb.size.y * 0.45, aabb.get_center().z)
-	# (vertices are indexed by their rest positions in 0.5 m cells)
-	var reach := radius + 0.36
-	var lo := Vector3i(((c - Vector3.ONE * reach) / DENT_CELL).floor())
-	var hi := Vector3i(((c + Vector3.ONE * reach) / DENT_CELL).floor())
-	var touched := false
+	_dent_apply(_dent_compute(_dent_job([[c, d, amount, radius]])))
+	Prof.end("dent")
+	_shove_mods(c, d, amount, radius)
+
+
+## Gameplay dents (perf pass 2026-12): the vertex work (~15–20 ms of GDScript
+## on a 43k-triangle body – the hitch in every pile-up) runs on a worker
+## thread over private copies of the touched arrays; this frame only queues
+## it, and _poll_dent() swaps the finished arrays in and rebuilds the mesh
+## (~1.5 ms). Dents arriving meanwhile wait and go together in the next job.
+var _dent_task := -1
+var _dent_pending: Array = []
+var _dent_running: Dictionary = {}
+var _dent_gen := 0
+
+
+func _dent_async(c: Vector3, d: Vector3, amount: float, radius: float) -> void:
+	_ensure_copy()
+	_dent_pending.append([c, d, amount, radius])
+	_shove_mods(c, d, amount, radius)
+	if _dent_task == -1:
+		_start_dent_job()
+
+
+func _start_dent_job() -> void:
+	if _dent_pending.is_empty() or not _deformed:
+		return
+	var job := _dent_job(_dent_pending)
+	_dent_pending = []
+	job["gen"] = _dent_gen
+	_dent_running = job
+	_dent_task = WorkerThreadPool.add_task(_dent_compute_into.bind(job), false, "car dent")
+
+
+static func _dent_compute_into(job: Dictionary) -> void:
+	job["result"] = _dent_compute(job)
+
+
+func _poll_dent() -> void:
+	if _dent_task == -1 or not WorkerThreadPool.is_task_completed(_dent_task):
+		return
+	WorkerThreadPool.wait_for_task_completion(_dent_task)
+	_dent_task = -1
+	var job := _dent_running
+	_dent_running = {}
+	if int(job.get("gen", -1)) == _dent_gen and _deformed and job.has("result"):
+		Prof.begin("dent_apply")
+		_dent_apply(job["result"])
+		Prof.end("dent_apply")
+	_start_dent_job()
+
+
+func _finish_dent_task() -> void:
+	for job: Dictionary in _detach_jobs:
+		WorkerThreadPool.wait_for_task_completion(int(job["task"]))
+	_detach_jobs.clear()
+	if _dent_task != -1:
+		WorkerThreadPool.wait_for_task_completion(_dent_task)
+		_dent_task = -1
+		_dent_running = {}
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		_finish_dent_task()
+
+
+## Everything one dent pass needs, as values the worker can own: current
+## vertex / normal arrays (copied on write) and the shared, read-only rest
+## data of the body model.
+func _dent_job(dents: Array) -> Dictionary:
+	var surfs: Array = []
 	for s in _arrays.size():
 		var arr: Array = _arrays[s]
-		var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-		var rest: PackedVector3Array = _rest[s]
-		var cells: Dictionary = _cells[s]
-		var skind: String = _surf_kinds[s] if s < _surf_kinds.size() else ""
-		var is_brittle := skind in ["glass", "glass_clear"]
-		var is_interior := skind in ["interior", "headliner"]
-		var surf_scale := 0.22 if is_brittle else (0.30 if is_interior else 1.0)
-		var max_off := 0.055 if is_brittle else (0.09 if is_interior else 0.28)
-		var hit := false
-		var moved := {}
-		for cx in range(lo.x, hi.x + 1):
-			for cy in range(lo.y, hi.y + 1):
-				for cz in range(lo.z, hi.z + 1):
-					var ids = cells.get(Vector3i(cx, cy, cz))
-					if ids == null:
-						continue
-					for i: int in (ids as PackedInt32Array):
-						var r0 := rest[i]
-						var dd := r0.distance_squared_to(c)
-						if dd < r2:
-							var f := 1.0 - dd / r2
-							var f2 := f * f
-							# Ensure impacts always crumple inward into the chassis,
-							# never pulling spikes outward or distorting pillars.
-							var inward := (body_center - r0)
-							if inward.length_squared() > 0.0001:
-								inward = inward.normalized()
-							var push_dir := d
-							if push_dir.dot(inward) < 0.15:
-								push_dir = push_dir.lerp(inward, 0.65).normalized()
-							var ny := (r0.y - aabb.position.y) / maxf(aabb.size.y, 0.01)
-							var pillar_k := 0.58 if (ny > 0.68 and d.y > -0.45 and not is_brittle) else 1.0
-							var disp := amount * f2 * surf_scale * pillar_k
-							# Subtle deterministic sheet-metal crease buckling on outer panels.
-							var crease := 0.0
-							if not is_brittle and not is_interior:
-								var hval := sin(r0.x * 29.0 + r0.z * 23.0 + r0.y * 37.0)
-								crease = hval * amount * f * (1.0 - f) * 0.22
-							var np := v[i] + push_dir * (disp + crease)
-							var off := np - r0
-							var off_len := off.length()
-							if off_len > max_off:
-								np = r0 + off * (max_off / off_len)
-							# Keep deformed vertices strictly inside chassis silhouette bounds.
-							np.x = clampf(np.x, -size.x * 0.5, size.x * 0.5)
-							np.y = maxf(np.y, aabb.position.y - 0.02)
-							v[i] = np
-							moved[i] = true
-							hit = true
-		if hit:
-			arr[Mesh.ARRAY_VERTEX] = v
-			if not is_brittle and arr[Mesh.ARRAY_NORMAL] != null and _rest_idx[s].size() >= 3:
-				var vt: Array = _vtris[s] if s < _vtris.size() else []
-				arr[Mesh.ARRAY_NORMAL] = _recompute_normals(v, _rest_idx[s], arr[Mesh.ARRAY_NORMAL] as PackedVector3Array, moved, vt)
-			touched = true
-	if touched:
-		_rebuild()
-	Prof.end("dent")
+		surfs.append({
+			"v": arr[Mesh.ARRAY_VERTEX], "n": arr[Mesh.ARRAY_NORMAL],
+			"rest": _rest[s], "cells": _cells[s], "idx": _rest_idx[s],
+			"vtris": _vtris[s] if s < _vtris.size() else [],
+			"kind": _surf_kinds[s] if s < _surf_kinds.size() else ""})
+	return {"dents": dents.duplicate(), "surfs": surfs, "size": car.spec["size"], "aabb": body.mesh.get_aabb()}
+
+
+## {surface index: [vertices, normals]} for the surfaces that moved.
+static func _dent_compute(job: Dictionary) -> Dictionary:
+	var out := {}
+	var size: Vector3 = job["size"]
+	var aabb: AABB = job["aabb"]
+	var body_center := Vector3(0.0, aabb.position.y + aabb.size.y * 0.45, aabb.get_center().z)
+	var surfs: Array = job["surfs"]
+	for dent: Array in job["dents"]:
+		var c: Vector3 = dent[0]
+		var d: Vector3 = dent[1]
+		var amount: float = dent[2]
+		var radius: float = dent[3]
+		var r2 := radius * radius
+		# (vertices are indexed by their rest positions in 0.5 m cells)
+		var reach := radius + 0.36
+		var lo := Vector3i(((c - Vector3.ONE * reach) / DENT_CELL).floor())
+		var hi := Vector3i(((c + Vector3.ONE * reach) / DENT_CELL).floor())
+		for s in surfs.size():
+			var sf: Dictionary = surfs[s]
+			# (Packed arrays are shared by reference: the car's own array is
+			# never written here – the first write copies it, and the copy is
+			# swapped in on the main thread by _dent_apply.)
+			var v: PackedVector3Array = out[s][0] if out.has(s) else sf["v"]
+			var own := out.has(s)
+			var rest: PackedVector3Array = sf["rest"]
+			var cells: Dictionary = sf["cells"]
+			var skind: String = sf["kind"]
+			var is_brittle := skind in ["glass", "glass_clear"]
+			var is_interior := skind in ["interior", "headliner"]
+			var surf_scale := 0.22 if is_brittle else (0.30 if is_interior else 1.0)
+			var max_off := 0.055 if is_brittle else (0.09 if is_interior else 0.28)
+			var hit := false
+			var moved := {}
+			for cx in range(lo.x, hi.x + 1):
+				for cy in range(lo.y, hi.y + 1):
+					for cz in range(lo.z, hi.z + 1):
+						var ids = cells.get(Vector3i(cx, cy, cz))
+						if ids == null:
+							continue
+						for i: int in (ids as PackedInt32Array):
+							var r0 := rest[i]
+							var dd := r0.distance_squared_to(c)
+							if dd < r2:
+								var f := 1.0 - dd / r2
+								var f2 := f * f
+								# Ensure impacts always crumple inward into the chassis,
+								# never pulling spikes outward or distorting pillars.
+								var inward := (body_center - r0)
+								if inward.length_squared() > 0.0001:
+									inward = inward.normalized()
+								var push_dir := d
+								if push_dir.dot(inward) < 0.15:
+									push_dir = push_dir.lerp(inward, 0.65).normalized()
+								var ny := (r0.y - aabb.position.y) / maxf(aabb.size.y, 0.01)
+								var pillar_k := 0.58 if (ny > 0.68 and d.y > -0.45 and not is_brittle) else 1.0
+								var disp := amount * f2 * surf_scale * pillar_k
+								# Subtle deterministic sheet-metal crease buckling on outer panels.
+								var crease := 0.0
+								if not is_brittle and not is_interior:
+									var hval := sin(r0.x * 29.0 + r0.z * 23.0 + r0.y * 37.0)
+									crease = hval * amount * f * (1.0 - f) * 0.22
+								var np := v[i] + push_dir * (disp + crease)
+								var off := np - r0
+								var off_len := off.length()
+								if off_len > max_off:
+									np = r0 + off * (max_off / off_len)
+								# Keep deformed vertices strictly inside chassis silhouette bounds.
+								np.x = clampf(np.x, -size.x * 0.5, size.x * 0.5)
+								np.y = maxf(np.y, aabb.position.y - 0.02)
+								if not own:
+									v = v.duplicate()
+									own = true
+								v[i] = np
+								moved[i] = true
+								hit = true
+			if hit:
+				var nrm = out[s][1] if out.has(s) else sf["n"]
+				var idx: PackedInt32Array = sf["idx"]
+				if not is_brittle and nrm != null and idx.size() >= 3:
+					nrm = _recompute_normals(v, idx, nrm as PackedVector3Array, moved, sf["vtris"])
+				out[s] = [v, nrm]
+	return out
+
+
+func _dent_apply(res: Dictionary) -> void:
+	if res.is_empty():
+		return
+	for s: int in res:
+		if s >= _arrays.size():
+			continue
+		var arr: Array = _arrays[s]
+		arr[Mesh.ARRAY_VERTEX] = res[s][0]
+		if res[s][1] != null:
+			arr[Mesh.ARRAY_NORMAL] = res[s][1]
+	_rebuild()
+
+
+func _shove_mods(c: Vector3, d: Vector3, amount: float, radius: float) -> void:
 	# Bolt-on plates and ram bars crumple too (a little shove inwards).
 	if _mods:
 		for ch in _mods.get_children():
@@ -1092,6 +1273,12 @@ static func _recompute_normals(v: PackedVector3Array, idx: PackedInt32Array, old
 func _ensure_copy() -> void:
 	if _deformed:
 		return
+	Prof.begin("vis_ensure_copy")
+	_ensure_copy_now()
+	Prof.end("vis_ensure_copy")
+
+
+func _ensure_copy_now() -> void:
 	_deformed = true
 	var path := String(car.spec["body"])
 	var src: Mesh = load_mesh(path)
@@ -1120,6 +1307,29 @@ const DENT_CACHE_MAX := 5
 static var _part_lists_cache := {}
 static var _warm_tasks := {}         # path -> task_id
 static var _warm_waiters := {}       # path -> Array[Callable]
+
+
+## Bodies whose dent data stays cached (your car and the police bodies,
+## set by Game at the start of a run): evicting the player's body for a few
+## traffic cars' meant an ~85 ms rebuild on your next crash.
+static var dent_pinned := {}
+
+
+static func pin_dent_cache(path: String) -> void:
+	dent_pinned[path] = true
+	warm_dent_cache_async(path)
+
+
+static func _trim_dent_cache() -> void:
+	var i := 0
+	while _dent_cache_order.size() - i > DENT_CACHE_MAX and i < _dent_cache_order.size():
+		var k: String = _dent_cache_order[i]
+		if dent_pinned.has(k):
+			i += 1
+			continue
+		_dent_cache_order.remove_at(i)
+		_dent_cache.erase(k)
+		_part_lists_cache.erase(k)
 
 
 static func warm_dent_cache_async(path: String, src: Mesh = null, on_ready := Callable()) -> void:
@@ -1177,10 +1387,7 @@ static func _finish_warm_async(path: String, c: Dictionary, pm_all: Array, plist
 	_dent_cache[path] = c
 	_dent_cache_order.erase(path)
 	_dent_cache_order.append(path)
-	while _dent_cache_order.size() > DENT_CACHE_MAX:
-		var evict: String = _dent_cache_order.pop_front()
-		_dent_cache.erase(evict)
-		_part_lists_cache.erase(evict)
+	_trim_dent_cache()
 	var waiters: Array = _warm_waiters.get(path, [])
 	_warm_waiters.erase(path)
 	for cb: Callable in waiters:
@@ -1268,10 +1475,7 @@ static func warm_dent_cache(path: String, src: Mesh = null) -> Dictionary:
 	_dent_cache[path] = c
 	_dent_cache_order.erase(path)
 	_dent_cache_order.append(path)
-	while _dent_cache_order.size() > DENT_CACHE_MAX:
-		var evict: String = _dent_cache_order.pop_front()
-		_dent_cache.erase(evict)
-		_part_lists_cache.erase(evict)
+	_trim_dent_cache()
 	return c
 
 
@@ -1340,6 +1544,9 @@ func _rebuild() -> void:
 
 
 func reset_dents() -> void:
+	_finish_dent_task()
+	_dent_pending.clear()
+	_dent_gen += 1
 	dent_log.clear()
 	for f in _frames:
 		if is_instance_valid(f):
@@ -1573,22 +1780,59 @@ func detach(part: String, world_at: Vector3, normal: Vector3) -> void:
 	var pid := Car.PARTS.find(part)
 	if pid < 0:
 		return
+	if not _deformed and car != null:
+		# The body's rest data isn't ready (it's built off-thread for other
+		# cars): building it here was a 50–110 ms hitch on the first panel
+		# torn off each model. The panel comes off when it's ready (~0.1 s).
+		var path := String(car.spec["body"])
+		if not _dent_cache.has(path):
+			warm_dent_cache_async(path, load_mesh(path), _detach_when_ready.bind(part, world_at, normal))
+			return
+	Prof.begin("vis_detach")
 	_ensure_copy()
-	# First pass: collect detached vertices and compute true geometric centroid
-	# so the physical RigidBody3D rotates and settles around its real center.
-	var surf_data: Array = []
-	var bounds := AABB()
-	var has_bounds := false
+	# The panel's vertices are copied out on a worker (perf pass 2026-12: a
+	# ~30 ms GDScript loop per panel); the body loses the panel now, the
+	# loose piece is built and thrown when the copy is back (a frame or two).
+	var surfs: Array = []
 	for s in _arrays.size():
-		var arr: Array = _arrays[s]
-		var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-		var nrm = arr[Mesh.ARRAY_NORMAL]
-		var tan = arr[Mesh.ARRAY_TANGENT]
-		var uv0 = arr[Mesh.ARRAY_TEX_UV]
-		var uv1 = arr[Mesh.ARRAY_TEX_UV2]
 		var mine: PackedInt32Array = (_part_idx[s] as Dictionary).get(pid, PackedInt32Array()) if s < _part_idx.size() else PackedInt32Array()
 		if mine.is_empty():
 			continue
+		var arr: Array = _arrays[s]
+		surfs.append([arr[Mesh.ARRAY_VERTEX], arr[Mesh.ARRAY_NORMAL], arr[Mesh.ARRAY_TANGENT], arr[Mesh.ARRAY_TEX_UV], arr[Mesh.ARRAY_TEX_UV2], mine, body.get_surface_override_material(s)])
+	_lost[part] = true
+	_rebuild()
+	# Shatter door glass when a door detaches so window panes never float in mid-air.
+	if part == "door_l" and float(car.glass.get("left", 0.0)) < 1.0:
+		car.glass["left"] = 1.0
+		car.damaged.emit("glass", ["left", 1.0], world_at)
+		refresh_damage()
+	elif part == "door_r" and float(car.glass.get("right", 0.0)) < 1.0:
+		car.glass["right"] = 1.0
+		car.damaged.emit("glass", ["right", 1.0], world_at)
+		refresh_damage()
+	if not surfs.is_empty():
+		_spawn_internals(part)
+		var job := {"surfs": surfs, "part": part, "normal": normal, "gen": _dent_gen}
+		job["task"] = WorkerThreadPool.add_task(_extract_part.bind(job), false, "car part")
+		_detach_jobs.append(job)
+	Prof.end("vis_detach")
+
+
+var _detach_jobs: Array = []
+
+
+static func _extract_part(job: Dictionary) -> void:
+	var surf_data: Array = []
+	var bounds := AABB()
+	var has_bounds := false
+	for sd: Array in job["surfs"]:
+		var v: PackedVector3Array = sd[0]
+		var nrm = sd[1]
+		var tan = sd[2]
+		var uv0 = sd[3]
+		var uv1 = sd[4]
+		var mine: PackedInt32Array = sd[5]
 		var pv := PackedVector3Array()
 		var pn := PackedVector3Array()
 		var pt := PackedFloat32Array()
@@ -1609,28 +1853,41 @@ func detach(part: String, world_at: Vector3, normal: Vector3) -> void:
 			if uv1 != null:
 				pu2.append(uv1[vi])
 			if tan != null:
-				pt.append_array([tan[vi * 4], tan[vi * 4 + 1], tan[vi * 4 + 2], tan[vi * 4 + 3]])
-		surf_data.append([pv, pn, pu, pu2, pt, body.get_surface_override_material(s)])
-	_lost[part] = true
-	_rebuild()
-	# Shatter door glass when a door detaches so window panes never float in mid-air.
-	if part == "door_l" and float(car.glass.get("left", 0.0)) < 1.0:
-		car.glass["left"] = 1.0
-		car.damaged.emit("glass", ["left", 1.0], world_at)
-		refresh_damage()
-	elif part == "door_r" and float(car.glass.get("right", 0.0)) < 1.0:
-		car.glass["right"] = 1.0
-		car.damaged.emit("glass", ["right", 1.0], world_at)
-		refresh_damage()
-	if not has_bounds or surf_data.is_empty():
-		return
+				pt.append(tan[vi * 4])
+				pt.append(tan[vi * 4 + 1])
+				pt.append(tan[vi * 4 + 2])
+				pt.append(tan[vi * 4 + 3])
+		surf_data.append([pv, pn, pu, pu2, pt, sd[6]])
+	if has_bounds:
+		var center := bounds.get_center()
+		for sd2: Array in surf_data:
+			var pv2: PackedVector3Array = sd2[0]
+			for k in pv2.size():
+				pv2[k] -= center
+			sd2[0] = pv2
+	job["surf_data"] = surf_data
+	job["bounds"] = bounds if has_bounds else null
+
+
+func _poll_detach() -> void:
+	while not _detach_jobs.is_empty():
+		var job: Dictionary = _detach_jobs[0]
+		if not WorkerThreadPool.is_task_completed(int(job["task"])):
+			return
+		WorkerThreadPool.wait_for_task_completion(int(job["task"]))
+		_detach_jobs.pop_front()
+		if int(job["gen"]) == _dent_gen and job.get("bounds") != null:
+			Prof.begin("vis_detach_finish")
+			_finish_detach(job["surf_data"], job["bounds"], String(job["part"]), job["normal"])
+			Prof.end("vis_detach_finish")
+
+
+func _finish_detach(surf_data: Array, bounds: AABB, part: String, normal: Vector3) -> void:
 	var center := bounds.get_center()
 	var piece := ArrayMesh.new()
 	var piece_mats: Array = []
 	for sd: Array in surf_data:
-		var pv: PackedVector3Array = sd[0]
-		for k in pv.size():
-			pv[k] -= center
+		var pv: PackedVector3Array = sd[0]   # (already centred by _extract_part)
 		var a := []
 		a.resize(Mesh.ARRAY_MAX)
 		a[Mesh.ARRAY_VERTEX] = pv
@@ -1645,8 +1902,13 @@ func detach(part: String, world_at: Vector3, normal: Vector3) -> void:
 		if (sd[2] as PackedVector2Array).size() == pv.size() and (sd[4] as PackedFloat32Array).size() != pv.size() * 4:
 			piece.regen_normal_maps()
 		piece_mats.append(sd[5])
-	_spawn_internals(part)
 	_throw(piece, piece_mats, Transform3D(Basis.IDENTITY, center), normal, part)
+
+
+func _detach_when_ready(part: String, world_at: Vector3, normal: Vector3) -> void:
+	if is_inside_tree() and car != null and is_instance_valid(car):
+		# (the car moved meanwhile: the hit point rides along with it)
+		detach(part, world_at, normal)
 
 
 ## Solid, chassis-anchored internal vehicle components revealed when a panel

@@ -271,6 +271,12 @@ func lane_point(lane: int, s: float) -> Vector3:
 
 
 func lane_dir(lane: int, s: float) -> Vector3:
+	# (Clamped inside the lane: sampled past an end, both points were the end
+	# point and this returned a fixed -Z – route prediction then took the
+	# next junction's road for a U-turn.)
+	var l := lane_len[lane]
+	if lane_loop[lane] == 0:
+		s = clampf(s, minf(1.5, l * 0.5), maxf(l - 1.5, l * 0.5))
 	var d := lane_point(lane, s + 1.5) - lane_point(lane, s - 1.5)
 	d.y = 0.0
 	return d.normalized() if d.length_squared() > 1e-6 else Vector3.FORWARD
@@ -424,13 +430,45 @@ class FieldJob:
 	func _init(p_net) -> void:
 		net = p_net
 
+	## Perf pass 2026-12: the search itself runs on a worker thread (it
+	## only reads the finished road graph and its own arrays) – it was
+	## ~1.1 ms of every pursuit frame, time-sliced on the main thread.
+	## Without thread support it falls back to the time-sliced step().
+	var _task := -1
+	var _threaded := OS.has_feature("threads")
+
 	func start(target: Vector3, heading := Vector3.ZERO) -> void:
+		if _task != -1:
+			WorkerThreadPool.wait_for_task_completion(_task)
+			_task = -1
 		field = net.flow_field_seed(target, heading, hd, hn)
 		done = false
+		if _threaded:
+			# (field / hd / hn belong to the worker until step() sees it done)
+			_task = WorkerThreadPool.add_task(_search.bind(net, 1 << 40), false, "flow field")
+
+	## Blocks until a running search ends (before the graph goes away).
+	func finish() -> void:
+		if _task != -1:
+			WorkerThreadPool.wait_for_task_completion(_task)
+			_task = -1
 
 	func step(budget_usec: int) -> bool:
 		if done:
 			return true
+		if _task != -1:
+			if not WorkerThreadPool.is_task_completed(_task):
+				return false
+			WorkerThreadPool.wait_for_task_completion(_task)
+			_task = -1
+			done = true
+			return true
+		# (done is only ever set here, on the caller's thread: callers pick
+		# the field up on the step() that returns true)
+		done = _search(net, budget_usec)
+		return done
+
+	func _search(p_net, budget_usec: int) -> bool:
 		var t0 := Time.get_ticks_usec()
 		var dist := field.dist
 		var k := 0
@@ -440,8 +478,8 @@ class FieldJob:
 			var u: int = top[1]
 			if d > dist[u]:
 				continue
-			var ie: PackedInt32Array = net.in_edges[u]
-			var ic: PackedFloat32Array = net.in_cost[u]
+			var ie: PackedInt32Array = p_net.in_edges[u]
+			var ic: PackedFloat32Array = p_net.in_cost[u]
 			for e in ie.size():
 				var v := ie[e]
 				var nd := d + ic[e]
@@ -453,7 +491,6 @@ class FieldJob:
 				field.dist = dist
 				return false
 		field.dist = dist
-		done = true
 		return true
 
 
@@ -474,11 +511,23 @@ func flow_field_seed(target: Vector3, heading: Vector3, hd: PackedFloat32Array, 
 	var lane: int = near["lane"]
 	f.lane = lane
 	f.s = near["s"]
+	var reachable := false
 	for id in lane_nodes[lane]:
 		var dd := node_s[id] - float(near["s"])
 		if dd <= 0.0 or lane_loop[lane] == 1:
 			f.dist[id] = absf(dd)
 			_push(hd, hn, absf(dd), id)
+			reachable = reachable or not (in_edges[id] as PackedInt32Array).is_empty()
+	if not reachable:
+		# The target sits in a lane's first metres, before any road joins it
+		# (its first node is a stub): seed the next node as well, or nothing
+		# reaches the field and no police can be sent (2026-12 fix).
+		for id in lane_nodes[lane]:
+			var dd2 := node_s[id] - float(near["s"])
+			if dd2 > 0.0:
+				f.dist[id] = dd2
+				_push(hd, hn, dd2, id)
+				break
 	return f
 
 
