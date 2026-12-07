@@ -140,8 +140,15 @@ func _chase(dt: float) -> void:
 	if spd > 4.0:
 		var vd := vh / spd
 		# Reversing: look forward still, don't flip round.
-		if vd.dot(fwd) > -0.2:
-			want = fwd.lerp(vd, 0.35 if car.drifting else 0.15).normalized()
+		if car.spin_active or car.spin_out_t > 0.0:
+			# A 360 / a spin-out: hold the direction of travel, the car turns
+			# under the lens (following the nose round made you dizzy).
+			want = vd
+		elif vd.dot(fwd) > -0.2:
+			# In a drift the lens leans toward where the car is going, so the
+			# angle reads on screen.
+			var k_drift := maxf(0.35 if car.drifting else 0.15, lerpf(0.15, 0.55, car.drift_amt))
+			want = fwd.lerp(vd, k_drift).normalized()
 	if car.wheels_on_ground == 0 and spd > 6.0:
 		want = (vh / spd).lerp(fwd, 0.3).normalized()
 	if _snap:

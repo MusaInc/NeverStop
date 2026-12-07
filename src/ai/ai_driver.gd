@@ -26,6 +26,10 @@ var direct_target := Vector3.INF # when set: steer at this point instead of the 
 var direct_vel := Vector3.ZERO   # target's velocity (lead the aim)
 var ram := false
 var brake_hold := false          # roadblock / parked
+## Dab the handbrake for tight turns. Off for the autopilot driving the
+## player's car: there a handbrake tap starts a held drift (Car.drift_mode),
+## which this driver doesn't steer.
+var use_handbrake := true
 var avoid := true
 var avoid_bias := 0.0
 var _reverse_t := 0.0
@@ -206,7 +210,7 @@ func update(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 		car.throttle = 0.0
 		car.brake = clampf(-dv / 6.0, 0.2, 1.0)
 	# A sharp turn at low speed: a dab of handbrake gets the nose round.
-	if absf(ang) > 1.2 and spd > 7.0 and spd < 22.0:
+	if use_handbrake and absf(ang) > 1.2 and spd > 7.0 and spd < 22.0:
 		car.handbrake = true
 	# Facing away from a close target: reverse-and-turn is quicker.
 	if absf(ang) > 2.3 and spd < 4.0 and to.length() < 25.0:

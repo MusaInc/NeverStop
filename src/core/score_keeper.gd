@@ -121,6 +121,11 @@ func _physics_process(dt: float) -> void:
 	Prof.end("score")
 
 
+## Seconds into the current drift (HUD gauge).
+func drift_run() -> float:
+	return _drift_run
+
+
 func _perk(key: String) -> float:
 	return float(player.spec.get(key, 1.0)) if player else 1.0
 
