@@ -77,6 +77,8 @@ var brake := 0.0      # 0..1
 var reverse_enabled := true
 var steer := 0.0      # -1 left .. +1 right
 var handbrake := false
+## Engine and top-speed multiplier (police catch-up out of view; 1 = stock).
+var pace := 1.0
 var power_slide := 0.0  # 0..1 progressive rear slip from the drive pad
 ## A one-off "stunt" (the 360): kind, clean exit. Score + HUD listen.
 signal stunt(kind: String, clean: bool)
@@ -566,7 +568,7 @@ func _physics_process(dt: float) -> void:
 	reverse_gear = reversing
 	brake_lamps = active_driver and not reversing and brk > 0.1
 	var drive := 0.0
-	var top: float = spec["top_speed"] * (1.0 - 0.2 * (1.0 - health)) * (1.0 - 0.18 * puncture)
+	var top: float = spec["top_speed"] * pace * (1.0 - 0.2 * (1.0 - health)) * (1.0 - 0.18 * puncture)
 	if reversing:
 		drive = -0.45 * brk
 		brk = 0.0
@@ -586,7 +588,7 @@ func _physics_process(dt: float) -> void:
 	if forward_speed < 0.0 and drive > 0.0:
 		curve = 1.0
 	var launch := lerpf(1.0, lerpf(1.26, 1.0, smoothstep(0.0, 0.48, sp_t)), smoothstep(0.68, 1.0, absf(drive)))
-	var engine_f: float = spec["engine"] * float(spec.get("engine_gain", 1.0)) * 1.10 * launch * mass * drive * curve * power_scale
+	var engine_f: float = spec["engine"] * float(spec.get("engine_gain", 1.0)) * 1.10 * launch * mass * drive * curve * power_scale * pace
 	if kickdown and drive > 0.9 and not reversing:
 		# A lower gear: strongest in the middle of the rev range, fading
 		# toward top speed (a kickdown can't add speed the car doesn't have).

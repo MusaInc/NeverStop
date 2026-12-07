@@ -208,6 +208,25 @@ func test_2e_forward_interception() -> void:
 	d.no_bust = false
 
 
+## Police pressure, measured (bench for the AI pass): the autopilot evades
+## at heat 2 for 90 s with busts off. Prints the combat numbers.
+func test_2g_police_pressure() -> void:
+	await _start(2)
+	var d: PursuitDirector = game.director
+	d.no_bust = true
+	for k in d.combat:
+		d.combat[k] = {} if d.combat[k] is Dictionary else (0 if d.combat[k] is int else 0.0)
+	await _frames(60 * 90)
+	var c: Dictionary = d.combat
+	var t := maxf(float(c["time"]), 1.0)
+	note("combat 90 s heat 2: contacts %d (%.1f/min), spins %d, pits %d, self-wrecks %d, player wrecks %d, police within 25 m %.0f%% of the time, nearest avg %.0f m, bust peak %.2f" % [
+		c["contacts"], float(c["contacts"]) / t * 60.0, c["spins"], c["pits"], c["self_wrecks"], c["player_wrecks"],
+		float(c["near_t"]) / t * 100.0, float(c["nearest_sum"]) / maxf(float(c["nearest_n"]), 1.0), c["bust_peak"]])
+	note("wrecked because: %s; PIT aligns %d, strikes %d; states %s; hard hits by %s" % [c.get("why", {}), c.get("aligns", 0), c.get("strikes", 0), c.get("states", {}), c.get("hit_by", {})])
+	check(float(c["time"]) > 80.0, "the chase ran")
+	d.no_bust = false
+
+
 func test_3_single_touch_is_not_a_bust() -> void:
 	await _start(2)
 	await _frames(60 * 8)
@@ -250,7 +269,7 @@ func test_5_retry_is_instant_and_clean() -> void:
 	# Nothing of the last chase carries over: attacks, the tail slot, the
 	# player's drift / spin, half-done dents.
 	check(game.director.ambush.active.is_empty(), "no ambush carried into the new run")
-	check(game.director._tail_id == -1, "tail attacker slot reset")
+	check(game.director._tail.is_empty(), "tail attacker slots reset")
 	check(not game.player.drift_mode and not game.player.spin_active and game.player.spin_out_t <= 0.0, "player starts with no drift / spin state")
 	var pv := game.player.visual as CarVisual
 	check(pv == null or (pv._dent_task == -1 and pv._dent_pending.is_empty() and pv._detach_jobs.is_empty()), "no dent work pending on the fresh car")

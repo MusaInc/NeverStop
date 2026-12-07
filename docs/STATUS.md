@@ -1,3 +1,13 @@
+# Status: 2026-12-07 (police AI pass, branch `pursuit-pass`)
+
+- **Harder, smarter police** (owner: "do a pass on the police harder and smarter ai").
+  - `AIDriver`: aims at an intercept point (solves |r + v·t| = s·t, ≤ 1.6 s lead), not a fixed lead; a corner-speed limit on direct chases (arc to the aim point); five whiskers that set the speed it can still stop from / follow at, instead of braking only when something was already close dead ahead.
+  - Real PIT (`PursuitDirector._pit` / `_check_pits`): align beside your rear quarter at your speed → strike into it; a touch with sideways push while you're moving spins you out (`spin_out_t`, yaw kick, radio "PIT!"). Falls back to a plain quarter ram if it can't line up in 3.5 s.
+  - Pincer from heat 3: attackers allowed at once by heat `ATTACKERS = [1, 1, 2, 3]`, the second takes the other side (heat 1–2 keep the threat coming from ahead: game test 2e). Box-in: stopped (< 5 m/s for 1 s) with 2+ units within 45 m, up to four take front/rear/side slots and hold there.
+  - Spacing between police within 7 m (packs no longer pile into each other); skill rises with heat but capped at 0.95 (higher overcooked corners); from heat 3, out-of-sight units > 90 m behind run `Car.pace` 1.24 (never visible).
+  - Measured (`game.test_2g_police_pressure`, heat 2, 90 s, autopilot, busts off; 8 old vs 6 new runs): spin-outs 0.6 → 2.2 per chase, police wrecking themselves 8.9 → 4.3, nearest unit 19 → 14 m; touches 7.8 → 2.8 (fewer aimless bumps, more that count). Combat numbers live in `PursuitDirector.combat` (incl. wreck reasons and what police hit hard).
+  - Cost: director ~+0.5 ms/frame on the VPS CPU bench.
+
 # Status: 2026-12-07 (collision pass, branch `pursuit-pass`)
 
 - **Every car you hit is a real car** (owner: "some cars are like rocks, some I drive straight through"). Four kinds of car felt different: parked cars were boxes in the street's static body (infinitely heavy), the city's GPU traffic and Skyport's MultiMesh traffic had no body at all, CivilianTraffic cars were kinematic until hit (a wall on the contact frame; a gentle push never woke them).

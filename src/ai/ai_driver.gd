@@ -37,7 +37,10 @@ var _reverse_steer := 0.0
 var _ray := PhysicsRayQueryParameters3D.new()
 var _wh_t := 0.0
 var _whisk := Vector3.ZERO       # [steer bias, brake, unused]
+var _safe_v := INF               # speed we can still stop / follow from (whiskers)
 var target_speed := 0.0
+## Longest lead (s) when aiming at a moving target.
+var lead_max := 1.6
 ## Seconds spent nosed up against something with nowhere to go (whiskers
 ## blocked dead ahead, barely moving): backs out after a moment.
 var blocked_t := 0.0
@@ -123,9 +126,26 @@ func update(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 	var aim: Vector3
 	var v_target := speed_cap
 	if direct_target != Vector3.INF:
-		var dist := pos.distance_to(direct_target)
-		var lead := clampf(dist / maxf(spd, 8.0), 0.0, 1.2)
-		aim = direct_target + direct_vel * lead
+		# Aim where the target will be when we get there: solve
+		# |r + v·t| = s·t for our likely speed s (not a fixed lead, which
+		# aimed behind a fast car and straight past a slow one).
+		var r := direct_target - pos
+		r.y = 0.0
+		var vt := Vector3(direct_vel.x, 0.0, direct_vel.z)
+		var s := clampf(maxf(spd + 3.0, 10.0), 10.0, minf(speed_cap, 70.0))
+		var t := _intercept_time(r, vt, s)
+		aim = direct_target + direct_vel * clampf(t, 0.0, lead_max)
+		# Corner speed for a direct chase too: the arc that reaches the aim
+		# point from our heading (R = d / (2 sin θ)). Cars used to arrive
+		# flat out at a 90° turn and pile into the wall.
+		var to2 := aim - pos
+		to2.y = 0.0
+		var dd := to2.length()
+		if dd > 1.0:
+			var th := absf(fwd.signed_angle_to(to2 / dd, Vector3.UP))
+			if th > 0.15 and th < 2.6:
+				var rr := dd / (2.0 * sin(minf(th, PI * 0.5)))
+				v_target = minf(v_target, maxf(sqrt(a_lat * maxf(rr, 2.0)), 7.0))
 	else:
 		_advance_index()
 		if path.size() < 2:
@@ -183,6 +203,8 @@ func update(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 		_whiskers(space, pos, fwd, right, spd)
 	steer = clampf(steer + _whisk.x, -1.0, 1.0)
 	v_target = minf(v_target, maxf(0.0, spd - _whisk.y * 20.0) if _whisk.y > 0.0 else v_target)
+	if avoid and _safe_v < INF:
+		v_target = minf(v_target, maxf(_safe_v, 2.0))
 	target_speed = v_target
 	var dv := v_target - car.forward_speed
 	car.steer = steer
@@ -219,15 +241,43 @@ func update(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 	Prof.end("driver")
 
 
+## Smallest t > 0 with |r + v t| = s t (0 if it can't be caught: aim at it).
+static func _intercept_time(r: Vector3, v: Vector3, s: float) -> float:
+	var a := v.dot(v) - s * s
+	var b := 2.0 * r.dot(v)
+	var c := r.dot(r)
+	if absf(a) < 0.001:
+		return -c / b if b < -0.001 else 0.0
+	var disc := b * b - 4.0 * a * c
+	if disc < 0.0:
+		return 0.0
+	var sq := sqrt(disc)
+	var t1 := (-b - sq) / (2.0 * a)
+	var t2 := (-b + sq) / (2.0 * a)
+	var t := INF
+	for x in [t1, t2]:
+		if x > 0.0 and x < t:
+			t = x
+	return t if t < INF else 0.0
+
+
 func _whiskers(space: PhysicsDirectSpaceState3D, pos: Vector3, fwd: Vector3, right: Vector3, spd: float) -> void:
+	# Five rays (ahead, ±20°, ±40°) a few times a second. Ahead: the speed we
+	# can still stop from (or match a moving car's) before what's there –
+	# police used to brake only when something was very close dead ahead and
+	# hit walls, traffic and each other hard. Sides: steer to the more open side.
 	_whisk = Vector3.ZERO
-	var reach := 8.0 + spd * 0.9
+	_safe_v = INF
+	var reach := 10.0 + spd * 1.1
 	var base := pos + Vector3.UP * 0.7
-	var hits := [0.0, 0.0, 0.0]
-	var dirs := [fwd, (fwd + right * 0.35).normalized(), (fwd - right * 0.35).normalized()]
-	for i in 3:
-		_ray.from = base + fwd * 2.4
-		_ray.to = _ray.from + (dirs[i] as Vector3) * reach
+	var dirs := [fwd, (fwd + right * 0.36).normalized(), (fwd - right * 0.36).normalized(),
+		(fwd + right * 0.84).normalized(), (fwd - right * 0.84).normalized()]
+	var lens := [reach, reach * 0.8, reach * 0.8, reach * 0.45, reach * 0.45]
+	var hits := [0.0, 0.0, 0.0, 0.0, 0.0]
+	var decel := 6.0 + 3.0 * skill
+	for i in 5:
+		_ray.from = base + fwd * 2.2
+		_ray.to = _ray.from + (dirs[i] as Vector3) * float(lens[i])
 		var hit := space.intersect_ray(_ray)
 		if hit.is_empty():
 			continue
@@ -235,9 +285,19 @@ func _whiskers(space: PhysicsDirectSpaceState3D, pos: Vector3, fwd: Vector3, rig
 		if ram and col is Car and (col as Car).role == "player":
 			continue
 		var d := (_ray.from as Vector3).distance_to(hit["position"])
-		hits[i] = 1.0 - d / reach
-	# Steer away from the side that's more blocked; brake if dead ahead.
-	_whisk.x = (hits[2] - hits[1]) * 0.9
+		hits[i] = 1.0 - d / float(lens[i])
+		if i < 3:
+			# Something solid on our line: what speed still stops (or
+			# follows) in time? A car moving our way only needs matching.
+			var ov := 0.0
+			if col is RigidBody3D:
+				ov = maxf(0.0, (col as RigidBody3D).linear_velocity.dot(fwd))
+			var room := maxf(d - (3.0 if i == 0 else 1.5), 0.0)
+			var w := 1.0 if i == 0 else 0.55   # a diagonal hit is only partly in the way
+			var v_ok := ov + sqrt(2.0 * decel * room) / w
+			_safe_v = minf(_safe_v, v_ok)
+	# Steer to the open side (near diagonals weigh most).
+	_whisk.x = (hits[2] - hits[1]) * 0.9 + (hits[4] - hits[3]) * 0.35
 	if hits[0] > 0.0 and absf(_whisk.x) < 0.2:
 		_whisk.x = 0.5 * (1.0 if avoid_bias >= 0.0 else -1.0) * hits[0]
 	_whisk.y = hits[0] if hits[0] > 0.55 else 0.0

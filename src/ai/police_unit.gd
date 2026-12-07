@@ -42,6 +42,10 @@ var roadblock_id := -1
 var spawn_time := 0.0
 var close_time := 0.0         # seconds spent within 12 m of the player
 var hit_player_t := -10.0
+var pit_phase := ""            # "" | "align" | "strike" (PursuitDirector PIT)
+var pit_t := 0.0
+var pit_side := 1.0            # which side of the player it works (+ = right)
+var box_slot := -1             # box-in slot round a slow player
 var hold_t := 0.0              # virtual and held near the player (see PursuitDirector._tiers)
 var yield_t := 0.0             # pulled over for the player (head-on, not this unit's attack)
 # Watchdog (director): seconds without progress / off the road / inside geometry.

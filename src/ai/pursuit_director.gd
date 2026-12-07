@@ -107,7 +107,10 @@ var _icpt_job: RoadNet.FieldJob
 var ambush: AmbushPlanner
 ## Physical units allowed to trail the player (the rest are recycled out of
 ## view and come back as interceptors ahead).
-const TAIL_CAP := [2, 2, 3, 3]
+const TAIL_CAP := [2, 3, 3, 4]
+## Attackers allowed to work the player from behind at once, by heat: from
+## heat 2 a second one takes the other side (a pincer).
+const ATTACKERS := [1, 1, 2, 3]
 const TAIL_REST := [4.0, 3.0, 2.0, 1.2]   # s between tail attackers, by heat
 
 
@@ -141,8 +144,11 @@ func start(p_heat := 1) -> void:
 	stats = {"wrecked": 0, "roadblocks_escaped": 0, "spiked": 0, "max_units": 0}
 	pressure = {"samples": 0, "windshield": 0, "ahead": 0, "behind": 0, "side": 0, "close_ahead": 0, "close_behind": 0}
 	_close_seen = {}
-	_tail_id = -1
-	_tail_until = 0.0
+	for k in combat:
+		combat[k] = {} if combat[k] is Dictionary else (0 if combat[k] is int else 0.0)
+	_tail.clear()
+	_last_pit = -10.0
+	_boxing = false
 	_tail_rest_until = 0.0
 	dispatched = 0
 	_refresh_player_lane()
@@ -256,9 +262,18 @@ func _physics_process(dt: float) -> void:
 	Prof.end("ambush")
 	var space := get_world_3d().direct_space_state
 	var pp := player.global_position
+	_box_t -= dt
+	if _box_t <= 0.0:
+		_box_t = 0.25
+		_box_update()
+	_physical.clear()
+	for u in units:
+		if u.car and u.alive():
+			_physical.append(u.car)
 	Prof.begin("dir_units")
 	for u in units:
 		_update_unit(u, dt, space, pp)
+	_check_pits()
 	Prof.end("dir_units")
 	Prof.begin("dir_tiers")
 	_tiers(pp, dt)
@@ -271,7 +286,35 @@ func _physics_process(dt: float) -> void:
 	Prof.end("dir_rest")
 	stats["max_units"] = maxi(stats["max_units"], alive_count())
 	_sample_pressure(dt, pp)
+	_sample_combat(dt, pp)
 	Prof.end("director")
+
+
+var _was_spun := false
+
+
+func _sample_combat(dt: float, pp: Vector3) -> void:
+	combat["time"] += dt
+	var spun := player.spin_out_t > 0.0
+	if spun and not _was_spun:
+		combat["spins"] += 1
+	_was_spun = spun
+	combat["bust_peak"] = maxf(float(combat["bust_peak"]), bust)
+	var nd := INF
+	for u in units:
+		if u.car and u.alive() and u.state != "roadblock":
+			nd = minf(nd, u.car.global_position.distance_to(pp))
+	if nd < 25.0:
+		combat["near_t"] += dt
+	if Engine.get_physics_frames() % 30 == 0:
+		var hs: Dictionary = combat.get("states", {})
+		for u in units:
+			if u.car and u.alive() and u.car.global_position.distance_to(pp) < 60.0:
+				hs[u.state] = int(hs.get(u.state, 0)) + 1
+		combat["states"] = hs
+	if nd < 300.0:
+		combat["nearest_sum"] += nd
+		combat["nearest_n"] += 1
 
 
 func _player_heading() -> Vector3:
@@ -375,7 +418,8 @@ func _new_unit(kind: String, role: String) -> PoliceUnit:
 	u.s = spot["s"]
 	u.pos = net.lane_point(u.lane, u.s)
 	u.heading = net.lane_dir(u.lane, u.s)
-	u.skill = clampf(rng.randf_range(0.74, 0.92) + level() * 0.01, 0.7, 0.98)
+	# (Above ~0.95 a driver overcooks corners into walls: smarter, not braver.)
+	u.skill = clampf(rng.randf_range(0.84, 0.91) + heat * 0.015, 0.84, 0.95)
 	u.aggression = clampf(rng.randf_range(0.3, 0.8) + level() * 0.04, 0.0, 1.0)
 	u.flank = rng.randf_range(-2.5, 2.5)
 	u.road_speed = (CarCatalog.police_spec(kind)["top_speed"] as float) * 0.8
@@ -383,7 +427,7 @@ func _new_unit(kind: String, role: String) -> PoliceUnit:
 	u.spawn_time = time
 	u.state = "intercept" if role == "interceptor" else "respond"
 	units.append(u)
-	if audit.size() < 500:
+	if audit.size() < 3000:
 		audit.append(["spawn", u.pos.distance_to(player.global_position), _visible(u.pos + Vector3.UP), _ahead_of_player(u.pos)])
 	return u
 
@@ -481,6 +525,10 @@ func _update_unit(u: PoliceUnit, dt: float, space: PhysicsDirectSpaceState3D, pp
 		var c := u.car
 		# Out of the chase: destroyed, on its roof, or beached for good.
 		if c.disabled or c.upside_time > 2.0 or c.health < 0.12 or (c.stuck_time > 6.0 and c.health < 0.6) or c.water_t > 0.8:
+			var why := "disabled" if c.disabled else "upside" if c.upside_time > 2.0 else "health" if c.health < 0.12 else "stuck" if c.stuck_time > 6.0 else "water"
+			var wh: Dictionary = combat.get("why", {})
+			wh[why] = int(wh.get(why, 0)) + 1
+			combat["why"] = wh
 			_wreck(u)
 			return
 		if u.state != "roadblock" and u.state != "ambush_wait" and _watchdog(u, dt, pp):
@@ -495,6 +543,11 @@ func _update_unit(u: PoliceUnit, dt: float, space: PhysicsDirectSpaceState3D, pp
 			u.seen_t += dt
 		if d < 12.0:
 			u.close_time += dt
+		# Catch-up out of sight: a unit far behind that you can't see runs
+		# a little hotter (never in view, never close: no rubber-band you
+		# could catch it doing).
+		var far_behind := heat >= 3 and d > 90.0 and not sees and (c.global_position - pp).dot(_player_heading()) < 0.0
+		c.pace = move_toward(c.pace, (1.12 + 0.04 * mini(heat, 3)) if far_behind else 1.0, dt * 0.5)
 		u.visual.set_siren(true)
 		if u.state.begins_with("ambush"):
 			return  # driven by the AmbushPlanner
@@ -543,6 +596,9 @@ func _watchdog(u: PoliceUnit, dt: float, pp: Vector3) -> bool:
 		_demote(u)
 		u.state = "intercept" if u.role == "interceptor" else "respond"
 	elif c.health < 0.6 or u.idle_t >= 12.0:
+		var wh2: Dictionary = combat.get("why", {})
+		wh2["watchdog"] = int(wh2.get("watchdog", 0)) + 1
+		combat["why"] = wh2
 		_wreck(u)
 	else:
 		return false
@@ -584,6 +640,7 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 	drv.direct_target = Vector3.INF
 	drv.lateral_offset = 0.0
 	drv.speed_cap = 999.0
+	drv.lead_max = 1.6
 	if u.state == "roadblock":
 		drv.brake_hold = true
 		# A roadblock car rejoins the chase once the player is past it.
@@ -626,11 +683,14 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 				u.state = "ram" if (u.aggression > 0.45 or level() >= 4) else "pursue"
 			_:
 				u.state = "ram" if (level() >= 3 and u.aggression > 0.7 and d < 25.0 and not ahead_of_player) else "pursue"
-		# One attacker from behind at a time (the threat is meant to come from
-		# ahead): the rest of the tail hangs back until it's their turn.
+		# A paced number of attackers from behind (the threat is meant to come
+		# from ahead): the rest of the tail hangs back until it's their turn.
 		if u.state == "ram" or (u.state == "pursue" and d < 30.0):
 			if not _take_tail_slot(u):
 				u.state = "pursue"
+		# Slow or stopped among police: they close the gaps round you.
+		if _boxing and u.box_slot >= 0 and d < 45.0:
+			u.state = "box"
 	elif u.state in ["pursue", "ram", "block"]:
 		u.state = "respond" if u.role != "interceptor" else "intercept"
 	match u.state:
@@ -640,7 +700,7 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 			drv.direct_target = pp - player_fwd * clampf(6.0 + player.speed * 0.12, 5.0, 12.0) + side * u.flank
 			drv.direct_vel = pv
 			drv.speed_cap = maxf(player.speed + 14.0, 18.0)
-			if _tail_id == u.id:
+			if _tail.has(u.id):
 				if d < 14.0:
 					drv.direct_target = pp
 			elif d < 40.0 and not ahead_of_player:
@@ -649,13 +709,9 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 				drv.direct_target = pp - player_fwd * gap + side * u.flank * 1.6
 				drv.speed_cap = maxf(player.speed + (3.0 if d > gap else -3.0), 6.0)
 		"ram":
-			# PIT: aim at the rear quarter, leading the player's motion.
-			var side := Vector3(-player_fwd.z, 0.0, player_fwd.x)
-			var q := signf(u.flank) if u.flank != 0.0 else 1.0
-			drv.direct_target = pp - player_fwd * 1.6 + side * q * 1.2
-			drv.direct_vel = pv
-			drv.ram = true
-			drv.speed_cap = player.speed + 22.0
+			_pit(u, d)
+		"box":
+			_box(u)
 		"block":
 			# Stop across the player's path.
 			drv.direct_target = c.global_position + player_fwd * -2.0
@@ -676,8 +732,194 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 		_:
 			# Respond: drive the road graph to the player (or where last seen).
 			_route(u, chase_field)
+	if u.state != "ram":
+		u.pit_phase = ""
+	# Spacing: aim away from other police close by (packs used to converge
+	# on the same point and take each other out).
+	if drv.direct_target != Vector3.INF and u.state != "box":
+		var sep := Vector3.ZERO
+		var cp := c.global_position
+		for o: Car in _physical:
+			if o == c:
+				continue
+			var dv2 := cp - o.global_position
+			dv2.y = 0.0
+			var dl := dv2.length()
+			if dl < 7.0 and dl > 0.1:
+				sep += dv2 / dl * (7.0 - dl) / 7.0
+		if sep != Vector3.ZERO:
+			drv.direct_target += sep.limit_length(1.0) * 3.0
 	if u.state != "block" and u.state != "roadblock":
 		drv.avoid_bias = u.flank
+
+
+## PIT manoeuvre (the real one, not a rear-end): 1) align – come up beside
+## the player's rear quarter at their speed, front bumper level with their
+## rear wheel; 2) strike – steer into the quarter. A clean strike (contact
+## with sideways push while both are moving) spins the player out: no big
+## impact speed needed, which is what made the old ram miss or just shove.
+func _pit(u: PoliceUnit, d: float) -> void:
+	var drv := u.driver
+	var c := u.car
+	var pp := player.global_position
+	var pf := _player_heading()
+	var side := Vector3(-pf.z, 0.0, pf.x)
+	if u.pit_phase == "":
+		u.pit_phase = "align"
+		u.pit_t = 0.0
+		combat["aligns"] = int(combat.get("aligns", 0)) + 1
+		# Work the side it's already on (crossing behind the player is slow).
+		var rel := c.global_position - pp
+		u.pit_side = signf(rel.dot(side)) if absf(rel.dot(side)) > 0.5 else (signf(u.flank) if u.flank != 0.0 else 1.0)
+	u.pit_t += 0.2 if u.tier != PoliceUnit.Tier.A else get_physics_process_delta_time()
+	var ps: Vector3 = player.spec["size"]
+	var cs: Vector3 = c.spec["size"]
+	var lat := ps.x * 0.5 + cs.x * 0.5 + 0.35
+	var rel2 := c.global_position - pp
+	var along := rel2.dot(pf)                 # + = ahead of the player's centre
+	var across := rel2.dot(side) * u.pit_side  # + = on our side
+	var dv := (c.linear_velocity - player.linear_velocity).length()
+	drv.direct_vel = player.linear_velocity
+	drv.ram = true
+	drv.lead_max = 0.5
+	if u.pit_phase == "align":
+		# Nose level with the player's rear axle, one car-width out.
+		var spot := pp - pf * (ps.z * 0.5 - cs.z * 0.5 + 0.2) + side * u.pit_side * lat
+		drv.direct_target = spot
+		# Close the gap fast from behind, match speed when there.
+		var gap := (spot - c.global_position).dot(pf)
+		drv.speed_cap = maxf(player.speed + clampf(gap * 0.9, -4.0, 16.0), 6.0)
+		var lined_up := absf(along + (ps.z * 0.5 - cs.z * 0.5)) < cs.z * 0.45 and across > lat * 0.55 and across < lat * 1.8 and dv < 5.0
+		if lined_up and player.speed > 8.0:
+			u.pit_phase = "strike"
+			u.pit_t = 0.0
+			combat["strikes"] = int(combat.get("strikes", 0)) + 1
+		elif u.pit_t > 3.5:
+			# Can't line up (corners, traffic): just ram the quarter for a bit.
+			u.pit_phase = "ram"
+			u.pit_t = 0.0
+	elif u.pit_phase == "ram":
+		drv.direct_target = pp - pf * 1.6 + side * u.pit_side * 1.2
+		drv.lead_max = 1.2
+		drv.speed_cap = player.speed + 22.0
+		if u.pit_t > 3.0:
+			u.pit_phase = ""
+	else:
+		# Strike: turn into the rear quarter, a touch faster than the player.
+		# (Aim past the centre line: the nose cuts into the quarter, not beside it.)
+		drv.direct_target = pp - pf * (ps.z * 0.38) - side * u.pit_side * 0.7
+		drv.speed_cap = player.speed + 6.0
+		if u.pit_t > 1.2:
+			u.pit_phase = "align"
+			u.pit_t = 0.0
+
+
+## Called every physics frame: a police car in its PIT strike touching the
+## player's rear quarter with a sideways shove spins them out.
+func _check_pits() -> void:
+	if player.spin_out_t > 0.0 or player.spin_active or time - _last_pit < 3.5 or player.speed < 7.0:
+		return
+	var pf := _player_heading()
+	var side := Vector3(-pf.z, 0.0, pf.x)
+	var ps: Vector3 = player.spec["size"]
+	for u in units:
+		if u.car == null or u.pit_phase not in ["strike", "ram"] or not u.car.get_colliding_bodies().has(player):
+			continue
+		var rel := u.car.global_position - player.global_position
+		var along := rel.dot(pf)
+		if along > ps.z * 0.15:
+			continue   # level with the front half: a side swipe, not a PIT
+		# Sideways speed into the player (police relative to player).
+		var push := -(u.car.linear_velocity - player.linear_velocity).dot(side * u.pit_side)
+		if push < 1.2:
+			continue
+		_last_pit = time
+		combat["pits"] += 1
+		player.spin_out_t = clampf(0.85 + push * 0.08, 0.85, 1.4)
+		player.drift_mode = false
+		# Shoved at the tail: the tail goes away from the police car.
+		var r_arm := -pf * (ps.z * 0.4)
+		var f := -side * u.pit_side
+		var yaw := signf(r_arm.cross(f).y)
+		var av := player.angular_velocity
+		player.angular_velocity = Vector3(av.x, av.y * 0.4 + yaw * clampf(2.2 + push * 0.25, 2.2, 3.6), av.z)
+		u.pit_phase = "align"
+		u.pit_t = 0.0
+		radio.emit("PIT! PIT! PIT!")
+		break
+
+
+var _last_pit := -10.0
+var _box_t := 0.0
+
+
+## Box-in: with the player slow (< 7 m/s) and two or more units close, up to
+## four take slots round them – behind, ahead, either side – and stop there.
+var _boxing := false
+var _physical: Array[Car] = []   # this frame's live police cars (spacing)
+var _slow_t := 0.0
+
+
+func _box_update() -> void:
+	var pp := player.global_position
+	# (Slow for a moment at a junction isn't stopped: it must last.)
+	_slow_t = _slow_t + 0.25 if player.speed < (9.0 if _boxing else 5.0) else 0.0
+	var slow := _slow_t >= 1.0
+	var near: Array = []
+	for u in units:
+		u.box_slot = -1
+		if u.car and u.alive() and u.state not in ["roadblock", "wrecked"] and not u.state.begins_with("ambush"):
+			var dd := u.car.global_position.distance_to(pp)
+			if dd < 45.0:
+				near.append([dd, u])
+	_boxing = slow and near.size() >= 2 and player.spin_active == false
+	if not _boxing:
+		return
+	near.sort_custom(func(a, b): return float(a[0]) < float(b[0]))
+	# Nearest unit to each slot (greedy).
+	var slots := _box_slots()
+	var taken := {}
+	for si in slots.size():
+		var best: PoliceUnit = null
+		var bd := INF
+		for e in near:
+			var uu: PoliceUnit = e[1]
+			if taken.has(uu.id):
+				continue
+			var dd2 := uu.car.global_position.distance_to(slots[si])
+			if dd2 < bd:
+				bd = dd2
+				best = uu
+		if best:
+			taken[best.id] = true
+			best.box_slot = si
+
+
+func _box_slots() -> Array:
+	var pp := player.global_position
+	var pf := _player_heading()
+	var side := Vector3(-pf.z, 0.0, pf.x)
+	var ps: Vector3 = player.spec["size"]
+	var l := ps.z * 0.5 + 3.0
+	var w := ps.x * 0.5 + 1.7
+	return [pp - pf * l, pp + pf * l, pp + side * w, pp - side * w]
+
+
+func _box(u: PoliceUnit) -> void:
+	var drv := u.driver
+	var slots := _box_slots()
+	if u.box_slot < 0 or u.box_slot >= slots.size():
+		u.state = "pursue"
+		return
+	var spot: Vector3 = slots[u.box_slot]
+	var dd := u.car.global_position.distance_to(spot)
+	drv.direct_target = spot
+	drv.direct_vel = player.linear_velocity
+	drv.lead_max = 0.4
+	drv.ram = true
+	drv.speed_cap = clampf(dd * 0.9 + player.speed, 2.0, 22.0)
+	if dd < 1.6 and player.speed < 3.0:
+		drv.brake_hold = true
 
 
 func _route(u: PoliceUnit, f: RoadNet.Field) -> void:
@@ -809,30 +1051,36 @@ func _trim_tail(pp: Vector3) -> void:
 			extra -= 1
 
 
-## The single tail unit allowed to close in / ram (see _think). Held for a
-## few seconds, then passed on after a breather.
-var _tail_id := -1
-var _tail_until := 0.0
+## The tail units allowed to close in / ram (see _think): ATTACKERS by
+## heat (a second from heat 3, which keeps heat 1–2 threats coming from
+## ahead), each held a few seconds, then passed on after a breather. A second
+## attacker takes the other side of the player from the first (a pincer).
+var _tail := {}                # unit id -> until (time)
 var _tail_rest_until := 0.0
 
 
 func _take_tail_slot(u: PoliceUnit) -> bool:
 	var now := time
-	if _tail_id == u.id:
-		if now < _tail_until:
+	if _tail.has(u.id):
+		if now < float(_tail[u.id]):
 			return true
-		_tail_id = -1
+		_tail.erase(u.id)
 		_tail_rest_until = now + TAIL_REST[clampi(heat - 1, 0, TAIL_REST.size() - 1)]
 		return false
-	if _tail_id != -1:
-		var cur: PoliceUnit = _unit_by_id(_tail_id)
-		if cur != null and cur.alive() and cur.car != null and now < _tail_until:
-			return false
-		_tail_id = -1
-	if now < _tail_rest_until:
+	for id in _tail.keys():
+		var cur: PoliceUnit = _unit_by_id(id)
+		if cur == null or not cur.alive() or cur.car == null or now >= float(_tail[id]):
+			_tail.erase(id)
+	var cap: int = ATTACKERS[clampi(heat - 1, 0, ATTACKERS.size() - 1)]
+	if _tail.size() >= cap or (now < _tail_rest_until and _tail.is_empty()):
 		return false
-	_tail_id = u.id
-	_tail_until = now + 5.0
+	# The pincer partner works the other side.
+	for id in _tail.keys():
+		var other: PoliceUnit = _unit_by_id(id)
+		if other and other.pit_phase != "":
+			u.flank = -signf(other.pit_side) * maxf(absf(u.flank), 1.0)
+			u.pit_phase = ""
+	_tail[u.id] = now + 6.0
 	return true
 
 
@@ -879,7 +1127,7 @@ func demote_away(u: PoliceUnit) -> void:
 ## Puts a (virtual) unit's car on its lane point, facing u.heading, moving
 ## at `speed` (AmbushPlanner staging).
 func place_physical(u: PoliceUnit, speed: float) -> void:
-	if audit.size() < 500:
+	if audit.size() < 3000:
 		audit.append(["stage", u.pos.distance_to(player.global_position), _visible(u.pos + Vector3.UP), _ahead_of_player(u.pos)])
 	var car := _take_car(u.kind)
 	u.car = car
@@ -928,7 +1176,7 @@ func _clear(p: Vector3) -> bool:
 
 
 func _promote(u: PoliceUnit) -> void:
-	if audit.size() < 500:
+	if audit.size() < 3000:
 		audit.append(["promote", u.pos.distance_to(player.global_position), _visible(u.pos + Vector3.UP), _ahead_of_player(u.pos)])
 	var car := _take_car(u.kind)
 	u.car = car
@@ -984,6 +1232,8 @@ func _take_car(kind: String) -> Car:
 
 
 func _return_car(u: PoliceUnit) -> void:
+	if u.car:
+		u.car.pace = 1.0
 	if u.car == null:
 		return
 	var car := u.car
@@ -1015,6 +1265,7 @@ func _wreck(u: PoliceUnit) -> void:
 	u.visual.set_beacon_lights(false)
 	if not u.counted_wreck:
 		u.counted_wreck = true
+		combat["player_wrecks" if time - u.hit_player_t < 3.0 else "self_wrecks"] += 1
 		stats["wrecked"] += 1
 		wrecked_count += 1
 		heat_bonus += 6.0
@@ -1024,6 +1275,19 @@ func _wreck(u: PoliceUnit) -> void:
 
 
 func _on_police_impact(strength: float, at: Vector3, n: Vector3, other: Object, car: Car) -> void:
+	if strength > 12.0:
+		var kind := "world"
+		if other == player:
+			kind = "player"
+		elif other is Car:
+			kind = String((other as Car).role)
+		elif other is RigidBody3D:
+			kind = "debris"
+		elif other is AnimatableBody3D:
+			kind = "traffic_box"
+		var hb: Dictionary = combat.get("hit_by", {})
+		hb[kind] = int(hb.get(kind, 0)) + 1
+		combat["hit_by"] = hb
 	if strength > 6.0:
 		car.visual.dent(at, -n, clampf(strength / 70.0, 0.03, 0.22))
 		var fx := get_node_or_null("../Fx")
@@ -1033,6 +1297,9 @@ func _on_police_impact(strength: float, at: Vector3, n: Vector3, other: Object, 
 		for u in units:
 			if u.car == car:
 				u.hit_player_t = time
+		if strength > 3.0 and time - float(_contact_cd.get(car.get_instance_id(), -10.0)) > 1.0:
+			_contact_cd[car.get_instance_id()] = time
+			combat["contacts"] += 1
 
 
 func _cleanup(pp: Vector3) -> void:
@@ -1201,6 +1468,11 @@ func _bust_update(dt: float, pp: Vector3) -> void:
 ##   ahead / behind / side   car-samples of physical police within 150 m
 ##   close_ahead / close_behind  units that first came within 14 m from that side
 var pressure := {"samples": 0, "windshield": 0, "ahead": 0, "behind": 0, "side": 0, "close_ahead": 0, "close_behind": 0}
+## How hard the police actually make it (bench / tests): contacts with the
+## player, spin-outs they caused, units that wrecked themselves (not by the
+## player), time with a unit within 25 m, the bust meter's peak.
+var combat := {"contacts": 0, "spins": 0, "pits": 0, "self_wrecks": 0, "player_wrecks": 0, "near_t": 0.0, "time": 0.0, "bust_peak": 0.0, "nearest_sum": 0.0, "nearest_n": 0}
+var _contact_cd := {}
 var _press_t := 0.0
 var _close_seen := {}
 
