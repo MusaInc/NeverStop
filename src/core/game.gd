@@ -44,6 +44,8 @@ var ui: CanvasLayer
 var audio: AudioDirector
 var fx: VehicleFx
 var props: Destructibles
+var traffic_bodies: TrafficBodies
+var wrecks: Wrecks
 var jumps: Jumps
 var speed_fx: SpeedFx
 var repairs: RepairPickups
@@ -234,6 +236,15 @@ func _ready() -> void:
 	add_child(props)
 	props.setup(world)
 	print("Destructibles: %d breakable items" % props.count())
+	# Every car-shaped thing is solid and pushable (see Wrecks).
+	traffic_bodies = TrafficBodies.new()
+	traffic_bodies.name = "TrafficBodies"
+	add_child(traffic_bodies)
+	traffic_bodies.setup(self)
+	wrecks = Wrecks.new()
+	wrecks.name = "Wrecks"
+	add_child(wrecks)
+	wrecks.setup(self, traffic_bodies)
 	fx = VehicleFx.new()
 	fx.name = "Fx"
 	add_child(fx)
@@ -447,6 +458,8 @@ func start_run() -> void:
 	else:
 		_end_battle()
 		civilians.enabled = true
+		if wrecks:
+			wrecks.clear()
 		civilians.reset_around(player.global_position)
 		if args.has("nociv"):
 			civilians.enabled = false
@@ -806,6 +819,8 @@ func quit_to_menu() -> void:
 	_end_battle()
 	mode = "chase"
 	spawn_player(car_id)
+	if wrecks:
+		wrecks.clear()
 	civilians.reset_around(player.global_position)
 	enter_menu()
 
@@ -1065,6 +1080,8 @@ func _physics_process(dt: float) -> void:
 			if u.car:
 				list.append(u.car)
 		list.append_array(civilians.active_cars())
+		if wrecks:
+			list.append_array(wrecks.cars())
 		if arena:
 			list.append_array(arena.alive)
 		fx.cars = list

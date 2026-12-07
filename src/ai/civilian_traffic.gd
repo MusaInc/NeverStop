@@ -70,7 +70,10 @@ func _make() -> Dictionary:
 	var c := {"car": car, "path": PackedVector3Array(), "i": 0.0, "v": 10.0, "lane": -1, "wrecked": false,
 		"t_wreck": 0.0, "offset": 0.0, "cruise": 10.0, "active": false}
 	car.impact.connect(func(strength: float, _a, _n, _o): _on_hit(c, strength))
-	car.body_entered.connect(func(b): if b is Car and (b as Car).role != "civilian": _wake(c, b))
+	car.body_entered.connect(func(b):
+		if b is Car and (b as Car).role != "civilian":
+			_wake(c, b)
+			c["soft"] = false)
 	return c
 
 
@@ -218,6 +221,20 @@ func _physics_process(dt: float) -> void:
 		var car: Car = c["car"]
 		if c["wrecked"]:
 			c["t_wreck"] += dt
+			if c.get("soft", false):
+				# Woken before a contact that never came (a near miss): back
+				# to driving its lane, as if nothing happened.
+				for b in car.get_colliding_bodies():
+					if b is Car or b is RigidBody3D or b is AnimatableBody3D:
+						c["soft"] = false
+				if c.get("soft", false) and float(c["t_wreck"]) > 1.2:
+					c["soft"] = false
+					c["wrecked"] = false
+					car.disabled = false
+					car.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+					car.freeze = true
+					_pose(c, 0.0)
+					continue
 			var sunk := car.in_water and float(c["t_wreck"]) > 4.0
 			if sunk or (c["t_wreck"] > 6.0 and car.global_position.distance_to(pp) > 120.0 and not _on_screen(car.global_position)):
 				_respawn(c, pp)
@@ -285,8 +302,20 @@ static func _ahead(p: Vector3, fwd: Vector3, q: Vector3) -> float:
 
 
 func _on_hit(c: Dictionary, strength: float) -> void:
+	if c.get("soft", false):
+		c["soft"] = false
 	if strength > 3.0:
 		_wake(c, null)
+
+
+## Wrecks: a driven car is about to reach this one. It becomes a dynamic
+## body now (carrying its speed), so the contact shares momentum by mass
+## instead of meeting a kinematic wall; untouched, it drives on (above).
+func wake_soft(c: Dictionary) -> void:
+	if c["wrecked"] or not c["active"]:
+		return
+	_wake(c, null)
+	c["soft"] = true
 
 
 ## The crash: the kinematic car becomes a real body carrying its speed.
@@ -295,6 +324,7 @@ func _wake(c: Dictionary, _by: Object) -> void:
 		return
 	c["wrecked"] = true
 	c["t_wreck"] = 0.0
+	c["soft"] = false
 	var car: Car = c["car"]
 	var v := car.linear_velocity
 	car.freeze = false

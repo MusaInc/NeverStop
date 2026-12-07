@@ -605,6 +605,178 @@ func test_2d_water_and_ramming() -> void:
 	check(pl_v > 9.0, "the rammer keeps going")
 
 
+## Every car you hit is a real car (2026-12-07: "some cars are like rocks,
+## some I drive straight through"). Civilians, the city's GPU traffic and
+## parked cars, rammed at 20 m/s from behind: the rammer neither stops dead
+## (a wall) nor passes through, and the car hit is shoved.
+func test_2f_every_car_is_solid() -> void:
+	game.args["nopolice"] = "1"
+	await _start(1, false)
+	game.args.erase("nopolice")
+	await _frames(60 * 2)
+	var pl: Car = game.player
+	var results := {}
+	# 1. A civilian (kinematic while it drives).
+	var tried := []
+	for attempt in 3:
+		var civ := _civ_to_ram(tried)
+		if civ.is_empty():
+			break
+		tried.append(civ["car"])
+		# Start on its own lane 16 m behind it (the road it came along).
+		var path: PackedVector3Array = civ["path"]
+		var back := CivilianTraffic._at(path, float(civ["i"]) - 16.0 / RoadNet.STEP)
+		var tc: Car = civ["car"]
+		results["civilian"] = await _ram_xf(pl, func(): return tc.global_transform, back)
+		if results["civilian"]["hit"]:
+			break
+		note("civilian ram %d never reached it (start blocked): trying another" % attempt)
+	# 2. City GPU traffic (TrafficBodies box, swapped by Wrecks).
+	var tr: Traffic = game.world.traffic
+	if tr:
+		var best := -1
+		var bd := INF
+		for id in tr.car_count():
+			if tr.knocked.has(id) or tr.is_dormant(id):
+				continue
+			var d := tr.car_position(id).distance_to(pl.global_position)
+			var sx := tr.car_s(id, tr.now)
+			var straight := tr.lane_dir(tr.c_lane[id], sx).dot(tr.lane_dir(tr.c_lane[id], maxf(sx - 16.0, 0.0))) > 0.98 and sx > 16.0
+			if d < bd and d > 30.0 and straight:
+				bd = d
+				best = id
+		if best >= 0:
+			var xf := TrafficBodies.traffic_xf(tr, best)
+			pl.place(Transform3D(Basis.looking_at(-xf.basis.z, Vector3.UP), xf.origin - (-xf.basis.z) * 40.0 + Vector3.UP * 0.4), Vector3.ZERO)
+			await _frames(30)
+			var n0: int = game.wrecks.stats["traffic"]
+			var s0 := tr.car_s(best, tr.now)
+			results["traffic"] = await _ram_xf(pl, func(): return TrafficBodies.traffic_xf(tr, best), tr.lane_point(tr.c_lane[best], maxf(s0 - 16.0, 0.0)))
+			results["traffic"]["swapped"] = game.wrecks.stats["traffic"] > n0
+	# 3. A parked car (was a box in the street's static body).
+	var w: CityWorld = game.world
+	var c0 := Vector2i(floori(pl.global_position.x / CityWorld.CHUNK), floori(pl.global_position.z / CityWorld.CHUNK))
+	var pc: Array = []
+	for dx in [-1, 0, 1]:
+		for dz in [-1, 0, 1]:
+			var key := c0 + Vector2i(dx, dz)
+			if not pc.is_empty() or not w._loaded.has(key):
+				continue
+			for cand: Array in w.parked_cars(key):
+				# Level ground 16 m behind it and at it (not across a kerb
+				# step or under a deck).
+				var cx: Transform3D = cand[0]
+				var b := cx.origin - (-cx.basis.z) * 16.0
+				if _ground_y(b) - cx.origin.y < 0.3 and absf(_ground_y(b) - cx.origin.y) < 0.3 and absf(_ground_y(cx.origin + (-cx.basis.z) * -6.0) - cx.origin.y) < 0.3:
+					pc = cand
+					break
+	if not pc.is_empty():
+		var pxf: Transform3D = pc[0]
+		var n1: int = game.wrecks.stats["parked"]
+		results["parked"] = await _ram_xf(pl, func(): return pxf, pxf.origin - (-pxf.basis.z) * 16.0)
+		results["parked"]["swapped"] = game.wrecks.stats["parked"] > n1
+	for k in results:
+		var r: Dictionary = results[k]
+		note("%s: before %.1f m/s, after %.1f m/s, it moved %.1f m, passed through %s%s" % [k, r["v0"], r["v1"], r["moved"], r["through"],
+			(", swapped %s" % r["swapped"]) if r.has("swapped") else ""])
+		check(r["hit"], "%s: the ram reached it" % k)
+		check(not r["through"], "%s: not driven through" % k)
+		check(r["v1"] > r["v0"] * 0.2, "%s: not a wall (kept %.1f of %.1f m/s)" % [k, r["v1"], r["v0"]])
+		check(r["moved"] > 1.0, "%s: the car hit is shoved (%.1f m)" % [k, r["moved"]])
+		if r.has("swapped"):
+			check(r["swapped"], "%s: swapped for a real car before contact" % k)
+	check(results.size() >= 2, "found cars to ram (%s)" % [results.keys()])
+
+
+## A civilian with a straight run behind it and nobody queued in it.
+func _civ_to_ram(tried: Array) -> Dictionary:
+	var civ: Dictionary = {}
+	for c in game.civilians.cars:
+		if c["car"] in tried or not c["active"] or c["wrecked"] or float((c["car"] as Car).spec["mass"]) > 2600.0 or float(c["i"]) < 8.0:
+			continue
+		# A straight run behind it with nobody queued in it.
+		var cp: PackedVector3Array = c["path"]
+		var ci := float(c["i"])
+		var d0 := CivilianTraffic._at(cp, ci) - CivilianTraffic._at(cp, ci - 2.0)
+		var d1 := CivilianTraffic._at(cp, ci - 4.0) - CivilianTraffic._at(cp, ci - 6.0)
+		if d0.normalized().dot(d1.normalized()) < 0.98:
+			continue
+		var bp := CivilianTraffic._at(cp, ci - 16.0 / RoadNet.STEP)
+		var clear := true
+		for o in game.civilians.active_cars():
+			if o != c["car"] and (o as Car).global_position.distance_to(bp) < 14.0:
+				clear = false
+		if clear:
+			civ = c
+			break
+	return civ
+
+
+func _ground_y(p: Vector3) -> float:
+	var q := PhysicsRayQueryParameters3D.create(p + Vector3.UP * 4.0, p + Vector3.DOWN * 6.0, Car.RAY_MASK)
+	var h: Dictionary = (game as Node3D).get_world_3d().direct_space_state.intersect_ray(q)
+	return (h["position"] as Vector3).y if h else -1000.0
+
+
+## Drive at 26 m/s from `start` into whatever stands at xf_fn().
+## The thing hit is tracked as the nearest car to the aim point after contact.
+func _ram_xf(pl: Car, xf_fn: Callable, start: Vector3) -> Dictionary:
+	var xf: Transform3D = xf_fn.call()
+	var fwd := xf.origin - start
+	fwd.y = 0.0
+	fwd = fwd.normalized()
+	start.y += 0.4
+	pl.place(Transform3D(Basis.looking_at(fwd, Vector3.UP), start), fwd * 26.0)
+	var r := {"v0": 20.0, "v1": 0.0, "moved": 0.0, "through": false, "hit": false}
+	var aim := xf.origin
+	var hit_t := -1
+	for i in 60 * 6:
+		pl.throttle = 1.0 if hit_t < 0 else 0.0
+		pl.steer = 0.0
+		await get_tree().physics_frame
+		var cur: Transform3D = xf_fn.call()
+		var along := (pl.global_position - cur.origin).dot(fwd)
+		if hit_t < 0:
+			aim = cur.origin
+			r["v0"] = pl.linear_velocity.length()
+			if pl.get_colliding_bodies().any(func(b): return b is Car or b is AnimatableBody3D or b is StaticBody3D and pl.global_position.distance_to(cur.origin) < 6.0) \
+					or pl.global_position.distance_to(cur.origin) < 3.2:
+				hit_t = i
+				r["hit"] = true
+		elif i == hit_t + 12:
+			r["v1"] = pl.linear_velocity.length()
+		# Through: the rammer ended up well past where the car it hit stood
+		# while that car stayed put (the car hit is locked at contact).
+		if hit_t >= 0 and not r.has("target"):
+			r["target"] = _nearest_car(aim, pl)
+		if hit_t >= 0 and along > 3.0 and is_instance_valid(r["target"]) and r["target"] != pl \
+				and (r["target"] as Car).global_position.distance_to(aim) < 1.0:
+			r["through"] = true
+		if hit_t >= 0 and i > hit_t + 60:
+			break
+	var hitc: Car = r.get("target") if r.has("target") and is_instance_valid(r["target"]) else _nearest_car(aim, pl)
+	r["moved"] = hitc.global_position.distance_to(aim) if hitc and hitc != pl else 0.0
+	r.erase("target")
+	return r
+
+
+func _nearest_car(p: Vector3, skip: Car = null) -> Car:
+	var best: Car = null
+	var bd := 8.0
+	var all: Array = game.civilians.active_cars() + game.wrecks.cars()
+	for c in all:
+		var cc := c as Car
+		if cc == skip or not is_instance_valid(cc):
+			continue
+		var d := cc.global_position.distance_to(p)
+		if d < bd:
+			bd = d
+			best = cc
+	if best == null:
+		return game.player if skip == null else skip
+	return best
+
+
 ## Repair stations: always 3-6 live, spread out, far from the player when
 ## they appear; driving through one fixes the car and another appears.
 ## Mines from the Workshop dropper wreck police cars.
