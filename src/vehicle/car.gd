@@ -68,7 +68,9 @@ const SPIN_RATE_MAX := 8.5      # rad/s of rotation relative to the travel direc
 const SPIN_DECEL := 16.0        # rad/s² – the rotation eases off into the exit
 ## A police car hitting the player this hard (m/s of impulse) on a side or
 ## rear quarter spins the player out: control comes back after spin_out_t.
-const SPIN_OUT_DV := 12.5
+## (Was 12.5: only a T-bone at ~45 km/h counted, so police contact rarely
+## did anything – owner: "too easy, poor aim".)
+const SPIN_OUT_DV := 8.0
 
 var spec: Dictionary
 ## Controls, set every frame by the driver (player input or an AI brain).
@@ -1371,6 +1373,10 @@ func _handle_impacts() -> void:
 				push = signf(local.x)
 			angular_velocity = Vector3(av.x, av.y * 0.6 + push * clampf(dv / 7.0, 1.6, 4.2), av.z)
 			drift_mode = false
+		elif oc2.role == "police":
+			# A lighter police hit still knocks the car's line (it used to be
+			# damped as hard as a civilian bump).
+			angular_velocity = Vector3(av.x, av.y * 0.85, av.z)
 		else:
 			angular_velocity = Vector3(av.x, av.y * 0.5, av.z)
 		if spin_active and dv > 8.0:

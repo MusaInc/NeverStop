@@ -24,6 +24,17 @@ var speed_cap := 999.0
 var lateral_offset := 0.0       # m: drive beside the route line (+ = right), e.g. flanking
 var direct_target := Vector3.INF # when set: steer at this point instead of the path
 var direct_vel := Vector3.ZERO   # target's velocity (lead the aim)
+## Velocity-matching guidance for a moving target (rams, PITs, box-in): steer
+## along the target's velocity plus a closing speed toward the aim point,
+## instead of straight at the point. Aiming at the point made a car beside
+## the player turn hard into empty road and (through the arc speed limit)
+## brake to 7 m/s right before contact – it dropped back every time.
+var chase := false
+## Target's yaw rate (rad/s, +Y): predict along the arc it's turning on, not
+## a straight line (a straight-line lead aimed at empty road on every corner
+## or swerve).
+var direct_omega := 0.0
+var closing := 8.0               # m/s toward the aim point on top of the target's speed
 var ram := false
 var brake_hold := false          # roadblock / parked
 ## Dab the handbrake for tight turns. Off for the autopilot driving the
@@ -133,8 +144,29 @@ func update(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 		r.y = 0.0
 		var vt := Vector3(direct_vel.x, 0.0, direct_vel.z)
 		var s := clampf(maxf(spd + 3.0, 10.0), 10.0, minf(speed_cap, 70.0))
-		var t := _intercept_time(r, vt, s)
-		aim = direct_target + direct_vel * clampf(t, 0.0, lead_max)
+		var t := clampf(_intercept_time(r, vt, s), 0.0, lead_max)
+		aim = direct_target + direct_vel * t
+		if absf(direct_omega) > 0.05 and vt.length() > 3.0:
+			# Refine on the arc: where it is after t turning at ω, and the
+			# time to get there (a few fixed-point steps).
+			for it in 3:
+				aim = direct_target + predict_arc(vt, direct_omega, t)
+				var d2 := aim - pos
+				d2.y = 0.0
+				t = clampf(d2.length() / s, 0.0, lead_max)
+			aim = direct_target + predict_arc(vt, direct_omega, t)
+		if chase and vt.length() > 4.0:
+			# Desired velocity = target's velocity + closing speed toward the
+			# aim; steer along it a short way ahead (heading-matched, so a car
+			# alongside slides in instead of turning across).
+			var to_aim := aim - pos
+			to_aim.y = 0.0
+			var dl := to_aim.length()
+			var cv := minf(closing, dl * 1.6 + 1.0)
+			var want := vt + (to_aim / maxf(dl, 0.01)) * cv
+			if want.length() > 0.5:
+				aim = pos + want.normalized() * maxf(6.0, spd * 0.5)
+				v_target = minf(v_target, want.length() + 2.0 + maxf(0.0, dl - 4.0) * 0.3)
 		# Corner speed for a direct chase too: the arc that reaches the aim
 		# point from our heading (R = d / (2 sin θ)). Cars used to arrive
 		# flat out at a 90° turn and pile into the wall.
@@ -241,6 +273,20 @@ func update(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 	Prof.end("driver")
 
 
+## Displacement after t seconds moving at v while turning at ω (+Y, rad/s).
+static func predict_arc(v: Vector3, w: float, t: float) -> Vector3:
+	w = clampf(w, -1.5, 1.5)
+	var a := w * t
+	if absf(a) < 0.01:
+		return v * t
+	# ∫ R(wτ) v dτ over [0, t], rotation about +Y.
+	var sa := sin(a)
+	var ca := cos(a)
+	var k1 := sa / w
+	var k2 := (1.0 - ca) / w
+	return Vector3(v.x * k1 + v.z * k2, 0.0, v.z * k1 - v.x * k2)
+
+
 ## Smallest t > 0 with |r + v t| = s t (0 if it can't be caught: aim at it).
 static func _intercept_time(r: Vector3, v: Vector3, s: float) -> float:
 	var a := v.dot(v) - s * s
@@ -283,6 +329,11 @@ func _whiskers(space: PhysicsDirectSpaceState3D, pos: Vector3, fwd: Vector3, rig
 			continue
 		var col = hit.get("collider")
 		if ram and col is Car and (col as Car).role == "player":
+			continue
+		# Closing in for a hit: shove through other cars instead of stopping
+		# behind them (rammers used to sit dead behind a pack-mate or a
+		# civilian a few metres from the player). Walls still stop it.
+		if ram and chase and col is Car and direct_target != Vector3.INF and pos.distance_to(direct_target) < 30.0:
 			continue
 		var d := (_ray.from as Vector3).distance_to(hit["position"])
 		hits[i] = 1.0 - d / float(lens[i])

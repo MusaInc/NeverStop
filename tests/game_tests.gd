@@ -227,6 +227,82 @@ func test_2g_police_pressure() -> void:
 	d.no_bust = false
 
 
+## Aim: one attacker starting 35 m behind a player driving fast (the
+## autopilot, no civilians, no other police). How long until it lands a hit,
+## and how many it lands in 25 s. Before the aim pass police aimed at the
+## player's position and braked to ~7 m/s whenever they drew alongside (the
+## arc speed limit), so a car at speed was rarely touched.
+func test_2i_police_aim() -> void:
+	var firsts: Array = []
+	var hits := 0
+	var spins := 0
+	var fast := 0
+	var hard := 0
+	var trials := 8
+	var v_sum := 0.0
+	var v_n := 0
+	for trial in trials:
+		note("trial %d starting" % trial)
+		game.args["nociv"] = "1"
+		await _start(4)
+		game.args.erase("nociv")
+		var d: PursuitDirector = game.director
+		d.no_bust = true
+		await _frames(60 * (3 + trial % 4))
+		d.clear()
+		d.active = true
+		var pl: Car = game.player
+		# The attacker: on the road 35 m behind, at the player's speed.
+		var u := PoliceUnit.new()
+		u.id = 9000 + trial
+		u.kind = "interceptor"
+		u.role = "aggressor"
+		u.skill = 0.9
+		u.flank = 1.0
+		var back := pl.global_position - d._player_heading() * 35.0
+		var nr: Dictionary = game.net.nearest(back, d._player_heading(), 40.0)
+		u.pos = game.net.lane_point(nr["lane"], nr["s"]) if not nr.is_empty() else back
+		u.heading = d._player_heading()
+		u.state = "respond"
+		u.spawn_time = d.time
+		d.units.append(u)
+		d.place_physical(u, maxf(pl.speed, 15.0))
+		note("trial %d: player %.0f km/h, attacker %.0f m behind" % [trial, pl.speed * 3.6, u.car.global_position.distance_to(pl.global_position)])
+		var first := -1.0
+		var touching := false
+		var spun := false
+		for f in 60 * 25:
+			d._spawn_t = 1e9
+			await get_tree().physics_frame
+			if u.car == null or not u.alive():
+				break
+			v_sum += pl.speed
+			v_n += 1
+			var t := u.car.get_colliding_bodies().has(pl)
+			if t and not touching:
+				hits += 1
+				if (u.car.linear_velocity - pl.linear_velocity).length() > 4.0:
+					hard += 1
+				if pl.speed > 15.0:
+					fast += 1
+				if first < 0.0:
+					first = f / 60.0
+			touching = t
+			if pl.spin_out_t > 0.0 and not spun:
+				spins += 1
+			spun = pl.spin_out_t > 0.0
+		firsts.append(first)
+		d.no_bust = false
+	var landed := firsts.filter(func(x): return x >= 0.0)
+	var avg := 0.0
+	for x in landed:
+		avg += float(x)
+	avg /= maxf(landed.size(), 1)
+	note("aim: first hit %s s (avg %.1f s, %d/%d trials), %d hits (%d above 54 km/h, %d closing > 4 m/s), %d spin-outs in %d x 25 s; player avg %.0f km/h" % [
+		str(firsts.map(func(x): return snappedf(x, 0.1))), avg, landed.size(), trials, hits, fast, hard, spins, trials, v_sum / maxf(v_n, 1) * 3.6])
+	check(landed.size() >= 1, "the attacker lands a hit at least once")
+
+
 func test_3_single_touch_is_not_a_bust() -> void:
 	await _start(2)
 	await _frames(60 * 8)

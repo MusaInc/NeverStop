@@ -651,6 +651,10 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 	drv.ram = false
 	drv.brake_hold = false
 	drv.direct_target = Vector3.INF
+	drv.direct_vel = Vector3.ZERO
+	drv.direct_omega = player.angular_velocity.y
+	drv.chase = false
+	drv.closing = 8.0
 	drv.lateral_offset = 0.0
 	drv.speed_cap = 999.0
 	drv.lead_max = 1.6
@@ -713,9 +717,12 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 			drv.direct_target = pp - player_fwd * clampf(6.0 + player.speed * 0.12, 5.0, 12.0) + side * u.flank
 			drv.direct_vel = pv
 			drv.speed_cap = maxf(player.speed + 14.0, 18.0)
+			drv.chase = true
 			if _tail.has(u.id):
 				if d < 14.0:
 					drv.direct_target = pp
+					drv.closing = 12.0
+					drv.ram = true
 			elif d < 40.0 and not ahead_of_player:
 				# Waiting its turn: a visible following gap, not a bumper.
 				var gap := 8.0 + player.speed * 0.12
@@ -778,7 +785,10 @@ func _pit(u: PoliceUnit, d: float) -> void:
 	var pf := _player_heading()
 	var side := Vector3(-pf.z, 0.0, pf.x)
 	if u.pit_phase == "":
-		u.pit_phase = "align"
+		# Straight in at the rear quarter (the align-first dance spent
+		# seconds matching speed beside the player before committing); the
+		# PIT twist happens once it gets alongside.
+		u.pit_phase = "ram"
 		u.pit_t = 0.0
 		combat["aligns"] = int(combat.get("aligns", 0)) + 1
 		# Work the side it's already on (crossing behind the player is slow).
@@ -794,6 +804,7 @@ func _pit(u: PoliceUnit, d: float) -> void:
 	var dv := (c.linear_velocity - player.linear_velocity).length()
 	drv.direct_vel = player.linear_velocity
 	drv.ram = true
+	drv.chase = true
 	drv.lead_max = 0.5
 	if u.pit_phase == "align":
 		# Nose level with the player's rear axle, one car-width out.
@@ -801,7 +812,8 @@ func _pit(u: PoliceUnit, d: float) -> void:
 		drv.direct_target = spot
 		# Close the gap fast from behind, match speed when there.
 		var gap := (spot - c.global_position).dot(pf)
-		drv.speed_cap = maxf(player.speed + clampf(gap * 0.9, -4.0, 16.0), 6.0)
+		drv.speed_cap = maxf(player.speed + clampf(gap * 1.2, -4.0, 20.0), 6.0)
+		drv.closing = clampf(6.0 + gap * 0.5, 4.0, 16.0)
 		var lined_up := absf(along + (ps.z * 0.5 - cs.z * 0.5)) < cs.z * 0.7 and across > lat * 0.4 and across < lat * 2.2 and dv < 8.0
 		if lined_up and player.speed > 8.0:
 			u.pit_phase = "strike"
@@ -812,25 +824,36 @@ func _pit(u: PoliceUnit, d: float) -> void:
 			u.pit_phase = "ram"
 			u.pit_t = 0.0
 	elif u.pit_phase == "ram":
-		drv.direct_target = pp - pf * 1.6 + side * u.pit_side * 1.2
+		var beside := absf(along + (ps.z * 0.5 - cs.z * 0.5)) < cs.z * 0.6 and across > lat * 0.4 and across < lat * 1.8 and dv < 9.0
+		if beside and player.speed > 8.0 and u.pit_t > 0.3:
+			u.pit_phase = "strike"
+			u.pit_t = 0.0
+			combat["strikes"] = int(combat.get("strikes", 0)) + 1
+		# (Aim through the quarter, not beside it: the old point 1.2 m out
+		# just ran alongside.)
+		drv.direct_target = pp - pf * (ps.z * 0.3) - side * u.pit_side * 0.5
 		drv.lead_max = 1.2
+		drv.closing = 14.0
 		drv.speed_cap = player.speed + 22.0
-		if u.pit_t > 4.0:
-			u.pit_phase = ""
+		if u.pit_t > 5.0:
+			u.pit_phase = "align"
+			u.pit_t = 0.0
 	else:
 		# Strike: turn into the rear quarter, a touch faster than the player.
 		# (Aim past the centre line: the nose cuts into the quarter, not beside it.)
-		drv.direct_target = pp - pf * (ps.z * 0.38) - side * u.pit_side * 0.7
-		drv.speed_cap = player.speed + 10.0
+		drv.direct_target = pp - pf * (ps.z * 0.38) - side * u.pit_side * 1.0
+		drv.closing = 11.0
+		drv.speed_cap = player.speed + 12.0
 		if u.pit_t > 1.2:
-			u.pit_phase = "align"
+			u.pit_phase = "ram"
 			u.pit_t = 0.0
 
 
 ## Called every physics frame: a police car in its PIT strike touching the
 ## player's rear quarter with a sideways shove spins them out.
 func _check_pits() -> void:
-	if player.spin_out_t > 0.0 or player.spin_active or time - _last_pit < 3.5 or player.speed < 7.0:
+	var pit_cd := 3.0 if heat <= 2 else 2.0
+	if player.spin_out_t > 0.0 or player.spin_active or time - _last_pit < pit_cd or player.speed < 7.0:
 		return
 	var pf := _player_heading()
 	var side := Vector3(-pf.z, 0.0, pf.x)
@@ -840,11 +863,11 @@ func _check_pits() -> void:
 			continue
 		var rel := u.car.global_position - player.global_position
 		var along := rel.dot(pf)
-		if along > ps.z * 0.15:
-			continue   # level with the front half: a side swipe, not a PIT
+		if along > ps.z * 0.3:
+			continue   # level with the front: a side swipe, not a PIT
 		# Sideways speed into the player (police relative to player).
 		var push := -(u.car.linear_velocity - player.linear_velocity).dot(side * u.pit_side)
-		if push < 1.2:
+		if push < 0.8:
 			continue
 		_last_pit = time
 		combat["pits"] += 1
@@ -930,6 +953,7 @@ func _box(u: PoliceUnit) -> void:
 	drv.direct_vel = player.linear_velocity
 	drv.lead_max = 0.4
 	drv.ram = true
+	drv.chase = true
 	drv.speed_cap = clampf(dd * 0.9 + player.speed, 2.0, 22.0)
 	if dd < 1.6 and player.speed < 3.0:
 		drv.brake_hold = true

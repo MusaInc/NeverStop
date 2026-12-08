@@ -558,6 +558,8 @@ func _drive_attack(a: Dictionary, player: Car) -> void:
 	drv.direct_target = Vector3.INF
 	drv.brake_hold = false
 	drv.ram = false
+	drv.chase = false
+	drv.direct_omega = player.angular_velocity.y
 	drv.lateral_offset = 0.0
 	match a["kind"]:
 		"cutoff":

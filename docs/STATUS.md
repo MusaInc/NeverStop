@@ -1,3 +1,15 @@
+# Status: 2026-12-09 (police aim pass, branch `pursuit-pass`)
+
+Owner: "too easy, police AI not smart enough, poor aim".
+
+- **Velocity-matching guidance** (`AIDriver.chase`, `closing`): rams, PITs, box-in and tail attackers steer along the player's velocity plus a closing speed toward the aim point, instead of at the point. Before, a car drawing alongside turned hard into empty road, and the arc speed limit braked it to 7 m/s just before contact, so it dropped back.
+- **Arc prediction** (`AIDriver.direct_omega`, `predict_arc`): the lead follows the curve the player is turning on (yaw rate), not a straight line, so a swerve or corner no longer leaves them aiming at empty road.
+- **Ram first, PIT when alongside**: an attacker drives straight through the rear quarter (closing 14 m/s) and twists into the PIT strike once it is beside the player. The old align-first dance spent seconds matching speed before committing.
+- **Rammers push through**: within 30 m of the player a ramming car's whiskers ignore other cars (walls still stop it). They used to sit dead behind a pack-mate or a civilian.
+- **Hits count**: police spin-out threshold `Car.SPIN_OUT_DV` 12.5 → 8 m/s; lighter police hits keep 85 % of the yaw they cause (was damped to 50 %, like a civilian bump). PIT: sideways push ≥ 0.8 m/s (was 1.2), up to 30 % of the length ahead of centre (was 15 %), cooldown 3 s at heat 1–2 and 2 s from heat 3 (was 3.5 s).
+- **Measured** (new `game.test_2i_police_aim`: one attacker 35 m behind a fast autopilot, no civilians, 8 × 25 s, old vs new back to back): first hit 3.5 → 2.9 s, hits 96 → 131, spin-outs 16 → 21, player average 63 → 48 km/h. Single runs are noisy (another new-code run: 7/8 trials hit, 106 hits, 19 spins, 52 km/h).
+- Tests: unit 64/64. Game 22/24 on the first run; on reruns 2e passed, and 2h is flaky on the old code too (failed 1 of 3 runs there). Not device-verified.
+
 # Status: 2026-12-08 (visual identity + UI overhaul, branch `pursuit-pass`)
 
 Owner brief: a full identity / UI / presentation overhaul around the supplied NS logo (silver brushed metal, red slash, wet road, black fog). Reference: `docs/UI.md`.
