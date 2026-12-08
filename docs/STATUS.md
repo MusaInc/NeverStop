@@ -1,3 +1,31 @@
+# Status: 2026-12-08 (visual identity + UI overhaul, branch `pursuit-pass`)
+
+Owner brief: a full identity / UI / presentation overhaul around the supplied NS logo (silver brushed metal, red slash, wet road, black fog). Reference: `docs/UI.md`.
+
+- **Brand assets**: the supplied logo is used unaltered (`assets/brand/ns_logo_master.jpg`). Transparent cut-outs (`ns_logo.png`, `ns_mark.png`, `ns_wordmark.png`) come from `tools/brand/extract_logo.py`. The splash / iOS launch / loading art is the master centred on its own background (`tools/brand/make_splash.py`); the old code-drawn splash (`SplashArt`, `tools/make_splash.gd`) is gone. The app icon is now the NS logo too (owner request): the master resized to `assets/icon_1024.png` / `assets/icon.png`, opaque.
+- **Design system** (`UiStyle`): black / graphite / steel, silver / titanium, one electric red; police blue only for police information; NOS icy blue-white. Saira (OFL) wide italic for display and figures, Saira Condensed for UI, tracked capitals for labels. Slanted plates, tapering red rules, no glass or rounded cards (the GlassSheet frosting is no longer used by the menus). Button kinds: primary / secondary / ghost / tab. Motion: staggered entrances, a slanted black wipe with a red edge and the NS mark between menu and game, and the logo light-sweep shader (`src/ui/logo_sweep.gdshader`). Reduce motion turns these into plain fades.
+- **Screens rebuilt**:
+  - Title over a new `ChaseCamera.cinema()` mode: slow long-lens shots of your car driving the attract route, drifting and blending, the car on the right.
+  - Mode tabs, a big PLAY, and navigation to Garage / Upgrades / Maps / Career / How to play / Settings.
+  - Garage showroom (`GarageView`): black studio, lacquer floor, softbox reflections from a generated studio panorama, red rim light, a glide-in camera that keeps breathing, the car framed large. Specs are compared against the car you drive.
+  - New **Maps** screen: districts with buy / lock states, and the arenas.
+  - Career (was Records), Settings in sections, How to play, About, Pause (a slanted sheet with time / score / heat and contracts), Results (BUSTED slam, count-up, final-score landing with flash, stamp sound and haptic).
+  - Loading intro: the logo art, its light sweep and a red progress rule.
+- **HUD** (`Hud`):
+  - Segmented speedometer, gear plate, NOS arc.
+  - Segmented body bar plus the panel diagram; HEAT plate with a segmented strobe bar and unit beacon.
+  - Score with a pace line to your best and NEW BEST; chain plate.
+  - Slanted warnings (police warnings blink a blue edge); a siren-coloured edge pulse as the pursuit closes in, and a red edge on hits.
+  - PURSUIT title card at the start of a run; BUSTED / CHAMPION stamp over the end cinematic.
+  - Touch controls restyled (GAS white, BRAKE red, NOS icy).
+- **Audio / haptics**: new subtle UI sounds from `gen_sounds.py ui` (`ui_whoosh`, `ui_tick`, `ui_confirm`, `ui_stamp`). Haptics on presses, purchases, the stamp and the count-up (throttled).
+- **Gameplay audit** (`tools/pursuit_audit.sh`, every car, districts in rotation, 120 s, heat 6, busts off). No errors. Every car survives the full escalation; health ends at 0.20–1.00.
+  - Outlier: heavy trucks scored 2–3× (Goliath 201k, Mammoth 166k vs 53–106k) because they ram far more often. Ram points now scale by 1/weight^0.75 (×0.64 at the cap). After: 160k / 108k. Single bot runs are noisy (±40 %).
+  - The AI, collision, kit and feel work is unchanged.
+- **Captures**: `tools/ui_shots.sh <label>` (every screen, HUD, pause, bust, results, maps, intro card). Before: `screenshots/ui_before_sheet.png`; after: `screenshots/ui_after_sheet.png` (19.5:9) and `screenshots/ui_after_ipad_sheet.png` (4:3).
+- **Performance** (`tools/bench_suite.sh`, pre-overhaul 8bb8d7f worktree vs now, back to back): render_cold draw calls avg 843 → 812 (max 1110 → 976), primitives 1690k → 1671k, video mem 530 → 539 MB, static 458 → 449 MB, frame times equal (software Vulkan, not device numbers). The CPU heat-1 run came out ~30 % slower on every section, including untouched simulation code (`car` ×1.96, `director` ×1.31), with the box loaded (load avg 2.7–3.8): host noise, not the UI (the HUD and menus do not appear in the profile).
+- **Verification**: desktop only (Xvfb, software Vulkan, Mobile renderer). Layout, look and logic are checked; frame rate, haptics, safe areas on a notched phone and touch feel are **not device-verified**.
+
 # Status: 2026-12-08 (feel pass, branch `pursuit-pass`)
 
 Owner feedback on 2.2.0: still too easy, police don't hit, player car too strong, AI cars catch fire too easily, night too dark, wants rollovers, cars see-through when hit, front kit floats on a crushed nose, 360 should be part of the drift (no double-tap).

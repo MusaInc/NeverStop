@@ -261,6 +261,23 @@ func ui_click() -> void:
 	play("ui_click", -4.0)
 
 
+## Menu sounds (2026-12 identity): subtle, metallic, short.
+func ui_whoosh() -> void:
+	play("ui_whoosh", -6.0, randf_range(0.97, 1.03))
+
+
+func ui_tick() -> void:
+	play("ui_tick", -8.0, randf_range(0.96, 1.04))
+
+
+func ui_confirm() -> void:
+	play("ui_confirm", -3.0)
+
+
+func ui_stamp() -> void:
+	play("ui_stamp", -1.0)
+
+
 func event_chime(points: int) -> void:
 	play("chime", linear_to_db(clampf(points / 800.0, 0.25, 0.8)), 1.0 + randf() * 0.1)
 

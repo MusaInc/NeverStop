@@ -365,23 +365,23 @@ func _draw() -> void:
 	if _stick_mode():
 		_draw_stick()
 	elif _pedal_mode():
-		_pedal(_rects["gas"], "GAS", _pressed.has("gas"), UiStyle.AMBER, true)
+		_pedal(_rects["gas"], "GAS", _pressed.has("gas"), UiStyle.WHITE, true)
 		_pedal(_rects["brake"], "BRAKE", _pressed.has("brake"), UiStyle.RED, false)
 	else:
 		_round(_rects["brake"], "BRAKE", _pressed.has("brake"), 17)
 	if not _stick_mode():
 		_round(_rects["drift"], "DRIFT", _pressed.has("drift"), 15)
 	if _has_nitro() and not _stick_mode():
-		_round(_rects["nitro"], "NOS", _pressed.has("nitro"), 15, UiStyle.BLUE)
+		_round(_rects["nitro"], "NOS", _pressed.has("nitro"), 15, UiStyle.NOS)
 		if car:
 			# Tank level round the button.
 			var c := (_rects["nitro"] as Rect2).get_center()
 			var rad := (_rects["nitro"] as Rect2).size.x * 0.5 + 5.0
-			draw_arc(c, rad, -PI / 2, -PI / 2 + TAU * car.nitro_amount, 40, Color(UiStyle.BLUE, 0.85), 3.0, true)
+			draw_arc(c, rad, -PI / 2, -PI / 2 + TAU * car.nitro_amount, 40, Color(UiStyle.NOS, 0.85), 3.0, true)
 	if _has_jump():
 		var jr := kit.jump_ready()
-		_round(_rects["jump"], "JUMP", _pressed.has("jump"), 14, UiStyle.AMBER)
-		_ring(_rects["jump"], jr, UiStyle.AMBER)
+		_round(_rects["jump"], "JUMP", _pressed.has("jump"), 14, UiStyle.SILVER)
+		_ring(_rects["jump"], jr, UiStyle.SILVER)
 	if _has_drop():
 		var lbl := ("SPIKES" if kit.rear == "caltrops" else "MINE") + " %d" % kit.charges
 		_round(_rects["drop"], lbl, _pressed.has("drop"), 13, UiStyle.RED)
@@ -409,15 +409,12 @@ func _ring(r: Rect2, k: float, col: Color) -> void:
 	draw_arc(c, rad, -PI / 2, -PI / 2 + TAU * clampf(k, 0.0, 1.0), 40, Color(col, 0.85), 3.0, true)
 
 
-## A pedal: a frosted rounded slab, filled with its colour while pressed.
+## A pedal: a slanted graphite plate with a thin edge, filled with its
+## colour while pressed.
 func _pedal(r: Rect2, label: String, on: bool, accent: Color, tall: bool) -> void:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(accent, 0.9) if on else Color(1, 1, 1, 0.1)
-	sb.set_corner_radius_all(26)
-	sb.border_color = Color(1, 1, 1, 0.0 if on else 0.32)
-	sb.set_border_width_all(1)
-	sb.anti_aliasing = true
-	draw_style_box(sb, r)
+	UiStyle.slant(self, r, Color(accent, 0.9) if on else Color(UiStyle.GRAPHITE, 0.42), 0.12)
+	UiStyle.slant_outline(self, r, Color(1, 1, 1, 0.0 if on else 0.3), 1.2, 0.12)
+	UiStyle.slant(self, Rect2(r.position.x, r.end.y - 4, r.size.x, 4), Color(accent, 0.0 if on else 0.75), 0.12)
 	# A single chevron says which way the pedal pushes the car.
 	var c := r.get_center() + Vector2(0, -12 if tall else -8)
 	var k := 11.0
@@ -432,8 +429,9 @@ func _pedal(r: Rect2, label: String, on: bool, accent: Color, tall: bool) -> voi
 func _round(r: Rect2, label: String, on: bool, size: int, accent := UiStyle.AMBER) -> void:
 	var c := r.get_center()
 	var rad := r.size.x * 0.5
-	draw_circle(c, rad, Color(accent, 0.88) if on else Color(1, 1, 1, 0.1))
-	draw_arc(c, rad, 0, TAU, 48, Color(1, 1, 1, 0.0 if on else 0.32), 1.0, true)
+	draw_circle(c, rad, Color(accent, 0.9) if on else Color(UiStyle.GRAPHITE, 0.42))
+	draw_arc(c, rad, 0, TAU, 48, Color(1, 1, 1, 0.0 if on else 0.3), 1.2, true)
+	draw_arc(c, rad - 3.0, PI * 0.15, PI * 0.85, 16, Color(accent, 0.0 if on else 0.7), 2.5, true)
 	var sz := mini(size, 14)
 	var w := UiStyle.text_width(label, sz, "black")
 	UiStyle.text(self, c + Vector2(-w * 0.5, sz * 0.36), label, sz, UiStyle.INK if on else Color(1, 1, 1, 0.8), "black")
@@ -450,8 +448,8 @@ func _draw_stick() -> void:
 	draw_circle(c, r, Color(1, 1, 1, 0.07 * a))
 	draw_arc(c, r, 0, TAU, 56, Color(1, 1, 1, 0.3 * a), 1.5, true)
 	# Zone arcs: NOS up, BRAKE down, DRIFT either side.
-	var zones := [[-PI * 0.5, UiStyle.BLUE, stick["nitro"]], [PI * 0.5, UiStyle.RED, stick["brake"] > 0.0],
-		[0.0, UiStyle.AMBER, stick["drift"] and stick["steer"] > 0.0], [PI, UiStyle.AMBER, stick["drift"] and stick["steer"] <= 0.0]]
+	var zones := [[-PI * 0.5, UiStyle.NOS, stick["nitro"]], [PI * 0.5, UiStyle.RED, stick["brake"] > 0.0],
+		[0.0, UiStyle.WHITE, stick["drift"] and stick["steer"] > 0.0], [PI, UiStyle.WHITE, stick["drift"] and stick["steer"] <= 0.0]]
 	if not _has_nitro():
 		zones.remove_at(0)
 	for z in zones:
@@ -468,14 +466,14 @@ func _draw_stick() -> void:
 		UiStyle.text(self, c + l[1] - Vector2(w * 0.5, -fs * 0.36 + 4), l[0], fs, Color(1, 1, 1, 0.7 * a), "black")
 	# Nitro tank round the outside.
 	if _has_nitro() and car:
-		draw_arc(c, r + 12.0, -PI / 2, -PI / 2 + TAU * car.nitro_amount, 48, Color(UiStyle.BLUE, 0.7 * a), 2.5, true)
+		draw_arc(c, r + 12.0, -PI / 2, -PI / 2 + TAU * car.nitro_amount, 48, Color(UiStyle.NOS, 0.7 * a), 2.5, true)
 	var knob := c
 	if live:
 		var o := _stick_pos - _stick_origin
 		knob = c + (o.limit_length(r))
 	var kr := 46.0 * k
 	var gas_on: bool = stick["gas"] > 0.0
-	var kc := UiStyle.RED if stick["brake"] > 0.0 else (UiStyle.BLUE if stick["nitro"] else UiStyle.AMBER)
+	var kc := UiStyle.RED if stick["brake"] > 0.0 else (UiStyle.NOS if stick["nitro"] else UiStyle.WHITE)
 	draw_circle(knob, kr, Color(kc, 0.85) if live else Color(1, 1, 1, 0.12))
 	draw_arc(knob, kr, 0, TAU, 40, Color(1, 1, 1, 0.0 if live else 0.4), 1.5, true)
 	var txt := "GAS" if (gas_on or not live) else "BRK"

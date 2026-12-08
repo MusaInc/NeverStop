@@ -325,6 +325,15 @@ func _ready() -> void:
 		ce.game = self
 		ce.at = float(args["census"])
 		add_child(ce)
+	if args.has("uicap"):
+		# UI before/after captures (tools/ui_shots.sh): the normal menu boot,
+		# driven by tools/ui_capture.gd in real time.
+		var uc: Node = load("res://tools/ui_capture.gd").new()
+		uc.game = self
+		uc.out_dir = str(args["uicap"])
+		if args.has("uicap-only"):
+			uc.only = str(args["uicap-only"]).split(",")
+		add_child(uc)
 	if args.has("lineup"):
 		start_run()
 		var lu: Node = load("res://tools/lineup.gd").new()
@@ -489,6 +498,10 @@ func start_run() -> void:
 		camera.fixed(vp)
 		camera.global_position = vp
 	hud.visible = true
+	hud.end_presentation()
+	if not is_battle() and mode == "chase":
+		var where := str(Progression.STARTS.get(SaveData.data.get("start", "downtown"), Progression.STARTS["downtown"])["name"])
+		hud.intro_card("PURSUIT", "%s  /  %s" % [where.to_upper(), str(CarCatalog.CARS.get(car_id, {}).get("name", "")).to_upper()])
 	touch.visible = hud.touch_mode
 	if audio:
 		audio.menu_mode = false
@@ -651,7 +664,11 @@ func _battle_over(won: bool, place: int) -> void:
 	bot = null
 	score.running = false
 	arena.stop()
-	hud.flash(UiStyle.AMBER if won else UiStyle.RED, 0.6)
+	hud.flash(UiStyle.WHITE if won else UiStyle.RED, 0.6)
+	hud.stamp("CHAMPION" if won else "KNOCKED OUT", UiStyle.WHITE if won else UiStyle.RED)
+	if audio:
+		audio.ui_stamp()
+	Settings.haptic(120, 1.0)
 	Engine.time_scale = 0.35
 	if won:
 		player.throttle = 0.0
@@ -778,6 +795,8 @@ func enter_menu() -> void:
 	# Attract mode: the autopilot drives with a couple of cops in tow, framed
 	# on the right third of the screen, clear of the title's panels.
 	camera.frame_shift = 2.4
+	camera.cinema()
+	camera.set_target(player, true)
 	bot = AIDriver.new(player)
 	bot.skill = 0.88
 	bot.use_handbrake = false
@@ -836,6 +855,10 @@ func _on_busted() -> void:
 	player.brake = 1.0
 	score.running = false
 	hud.flash(UiStyle.RED, 0.6)
+	hud.stamp("BUSTED", UiStyle.RED)
+	if audio:
+		audio.ui_stamp()
+	Settings.haptic(120, 1.0)
 	# The capture cinematic: slow motion, the camera swings round the scene.
 	Engine.time_scale = 0.35
 	camera.orbit(camera.view_yaw() + PI)
@@ -941,12 +964,16 @@ func _ram(strength: float, at: Vector3, n: Vector3, oc: Car) -> bool:
 			audio.play("glass", -8.0 + 4.0 * k, randf_range(0.95, 1.15))
 	Settings.haptic(int(60 + 120 * k), 0.6 + 0.4 * k)
 	if score and score.running:
+		# Balance (2026-12 audit): a heavy truck rams far more often than a
+		# car, so a ram scores less the more weight you bring to it
+		# (×0.64 at the 1.8 cap) – bullying still pays, it no longer pays 2–3×.
+		var fair := 1.0 / pow(maxf(weight, 1.0), 0.75)
 		if cop:
-			score.award("SLAM" if k < 0.6 else "BIG SLAM", 150.0 + 450.0 * k)
+			score.award("SLAM" if k < 0.6 else "BIG SLAM", (150.0 + 450.0 * k) * fair)
 		elif oc.role == "civilian":
-			score.award("SMASH", 40.0 + 120.0 * k)
+			score.award("SMASH", (40.0 + 120.0 * k) * fair)
 		elif oc.role == "rival":
-			score.award("SLAM" if k < 0.6 else "BIG SLAM", 120.0 + 380.0 * k)
+			score.award("SLAM" if k < 0.6 else "BIG SLAM", (120.0 + 380.0 * k) * fair)
 	if arena and arena.running:
 		oc.last_hit_by = player
 		oc.set_meta("hit_t", arena.time)
@@ -1374,6 +1401,13 @@ func _bench_report() -> void:
 		100.0 * pr["windshield"] / n, pr["ahead"] / n, pr["behind"] / n, pr["side"] / n, pr["close_ahead"], pr["close_behind"]])
 	if director.get("ambush") != null:
 		print("BENCH ambush: %s  not staged: %s" % [director.ambush.stats, director.ambush.fails])
+	# The run itself (pursuit audit: every car, every district, long chases).
+	var sm: Dictionary = score.summary()
+	print("BENCH run: car %s start %s  time %.0f s  score %d  heat %d  health %.2f  panels off %d  rolls %d  wrecked %d  near misses %d  top %d km/h  dist %.1f km  bust peak %.2f  touches %d (fast %d)" % [
+		car_id, str(args.get("start", SaveData.data.get("start", "downtown"))), float(sm.get("time", 0.0)), int(sm.get("score", 0)), director.heat,
+		player.health, player.parts_lost(), player.rolls, director.stats["wrecked"], int(sm.get("near_misses", 0)),
+		int(float(sm.get("top_speed", 0.0)) * 3.6), float(sm.get("distance", 0.0)) / 1000.0, float(director.combat.get("bust_peak", 0.0)),
+		int(director.combat.get("touches", 0)), int(director.combat.get("fast_touches", 0))])
 	Prof.report(Engine.get_physics_frames())
 
 

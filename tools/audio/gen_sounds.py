@@ -511,7 +511,44 @@ def music_extra():
     write("music_menu", level(st(menu, 0.018), -21), stereo=True)
 
 
+# ------------------------------------------------------------------ ui (2026-12 identity)
+def ui():
+    """Subtle menu sounds: a wipe whoosh, a focus tick, a purchase confirm,
+    a heavy stamp (BUSTED / the final score landing)."""
+    # Whoosh: filtered noise swept up then down, short.
+    t = tt(0.55)
+    n = noise(len(t))
+    w = np.zeros(len(t))
+    for i, (lo, hi) in enumerate([(300, 1200), (600, 2400), (1200, 5000), (600, 2400)]):
+        seg = bp(n, lo, hi)
+        k = np.exp(-((t - 0.08 - i * 0.07) / 0.09) ** 2)
+        w += seg * k
+    write("ui_whoosh", level(fade(room(w, 0.2, 0.15), 0.002, 0.08), -20), stereo=True)
+    # Tick: a tiny metallic tap (focus / selection).
+    t = tt(0.05)
+    c = np.sin(2 * np.pi * 3200 * t) * np.exp(-t * 180) * 0.6 + bp(noise(len(t)), 4000, 9000) * np.exp(-t * 300) * 0.4
+    write("ui_tick", level(fade(c, 0.0003, 0.01), -24))
+    # Confirm: two quick rising notes, cold and metallic.
+    t = tt(0.32)
+    x = np.zeros(len(t))
+    for st_, f in [(0.0, 990), (0.07, 1485)]:
+        tk = np.clip(t - st_, 0, None)
+        on = (t >= st_).astype(float)
+        x += on * (np.sin(2 * np.pi * f * tk) + 0.35 * np.sin(2 * np.pi * f * 2.01 * tk)) * np.exp(-tk * 18)
+    write("ui_confirm", level(fade(room(x, 0.25, 0.2)), -20))
+    # Stamp: a low thump with a metal ring.
+    t = tt(0.7)
+    th = np.sin(2 * np.pi * (55 + 70 * np.exp(-t * 25)) * t) * np.exp(-t * 9)
+    ring = sum(np.sin(2 * np.pi * f * t) * np.exp(-t * d) for f, d in [(410, 9), (1130, 14), (2270, 20)]) * 0.12
+    x = th * 1.2 + ring + bp(noise(len(t)), 300, 3000) * np.exp(-t * 40) * 0.25
+    write("ui_stamp", level(fade(room(sat(x, 1.3), 0.3, 0.2), 0.0005, 0.15), -14))
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[2] == "ui":
+        ui()
+        print("UI DONE")
+        sys.exit(0)
     if len(sys.argv) > 2 and sys.argv[2] == "battle":
         battle()
         print("BATTLE DONE")

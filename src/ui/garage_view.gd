@@ -19,6 +19,8 @@ var _centre := Vector3(0, 0.7, 0)  # middle of the car's visual bounds
 var _radius := 3.0                  # bounding sphere: fits at every turntable yaw
 var _disc: Array[Node3D] = []       # turntable floor + rim (sized to the car)
 const ELEV := 0.166                 # camera ~9.5° above the car's middle
+var _swoop := 0.0                   # 1 → 0 as a new car arrives: the lens glides in
+var _t := 0.0
 
 
 func _ready() -> void:
@@ -30,69 +32,141 @@ func _ready() -> void:
 	add_child(vp)
 	stage = Node3D.new()
 	vp.add_child(stage)
+	# A black showroom: glossy floor, softbox strips overhead (reflected in the
+	# paint through a tiny generated studio panorama), a red rim from behind.
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.035, 0.04, 0.055)
+	env.background_color = Color(0.012, 0.013, 0.016)
+	var sky := Sky.new()
+	var pano := PanoramaSkyMaterial.new()
+	pano.panorama = _studio_panorama()
+	sky.sky_material = pano
+	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.32, 0.34, 0.4)
-	env.ambient_light_energy = 0.6
+	env.ambient_light_color = Color(0.3, 0.31, 0.34)
+	env.ambient_light_energy = 0.45
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	env.tonemap_exposure = 1.05
 	env.glow_enabled = true
-	env.glow_intensity = 0.4
+	env.glow_intensity = 0.35
+	env.glow_hdr_threshold = 1.2
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.035, 0.04, 0.055)
-	env.fog_density = 0.04
+	env.fog_light_color = Color(0.012, 0.013, 0.016)
+	env.fog_density = 0.035
+	env.fog_sky_affect = 0.0
 	var we := WorldEnvironment.new()
 	we.environment = env
 	stage.add_child(we)
-	var key := DirectionalLight3D.new()
-	key.rotation_degrees = Vector3(-50, 35, 0)
-	key.light_energy = 1.4
+	var key := SpotLight3D.new()
+	key.position = Vector3(1.5, 7.5, 3.0)
+	key.light_energy = 28.0
+	key.spot_range = 16.0
+	key.spot_angle = 34.0
+	key.spot_attenuation = 0.6
 	key.shadow_enabled = true
 	stage.add_child(key)
-	for l in [[Vector3(-5, 3, -4), Color(1.0, 0.3, 0.3), 6.0], [Vector3(5, 3, 4), Color(0.3, 0.5, 1.0), 6.0], [Vector3(0, 6, 0), Color(1, 1, 1), 3.0]]:
+	key.look_at(Vector3.ZERO, Vector3.FORWARD)
+	for l in [[Vector3(-4.0, 2.2, -4.5), UiStyle.RED, 7.0, 11.0], [Vector3(4.5, 3.0, -3.5), Color(0.85, 0.9, 1.0), 3.5, 11.0],
+			[Vector3(0, 3.0, 7.0), Color(1, 1, 1), 1.4, 14.0]]:
 		var o := OmniLight3D.new()
 		o.position = l[0]
 		o.light_color = l[1]
 		o.light_energy = l[2]
-		o.omni_range = 14.0
+		o.omni_range = l[3]
+		o.light_specular = 0.0   # rim/fill only: no hot spots on the lacquer floor
 		stage.add_child(o)
-	var floor_m := StandardMaterial3D.new()
-	floor_m.albedo_color = Color(0.06, 0.065, 0.075)
-	floor_m.roughness = 0.25
-	floor_m.metallic = 0.4
+	# Floor: near-black lacquer, glossy, falling off into the dark.
+	var floor_m := ShaderMaterial.new()
+	var fsh := Shader.new()
+	fsh.code = _FLOOR_SHADER_CODE
+	floor_m.shader = fsh
 	var floor := MeshInstance3D.new()
-	var pm := CylinderMesh.new()
-	pm.top_radius = 4.2
-	pm.bottom_radius = 4.3
-	pm.height = 0.1
-	pm.radial_segments = 48
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(40, 40)
 	floor.mesh = pm
 	floor.material_override = floor_m
-	floor.position.y = -0.05
 	stage.add_child(floor)
-	_disc.append(floor)
+	# Turntable: a slightly raised graphite disc with a thin red edge.
+	var disc_m := StandardMaterial3D.new()
+	disc_m.albedo_color = Color(0.035, 0.037, 0.042)
+	disc_m.roughness = 0.22
+	disc_m.metallic = 0.5
+	var disc := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 4.2
+	cm.bottom_radius = 4.3
+	cm.height = 0.06
+	cm.radial_segments = 64
+	disc.mesh = cm
+	disc.material_override = disc_m
+	disc.position.y = -0.03
+	stage.add_child(disc)
+	_disc.append(disc)
 	var ring := MeshInstance3D.new()
 	var tm := TorusMesh.new()
-	tm.inner_radius = 4.22
-	tm.outer_radius = 4.3
+	tm.inner_radius = 4.26
+	tm.outer_radius = 4.31
+	tm.rings = 96
 	ring.mesh = tm
 	var rm := StandardMaterial3D.new()
-	rm.albedo_color = UiStyle.AMBER
+	rm.albedo_color = UiStyle.RED
 	rm.emission_enabled = true
-	rm.emission = UiStyle.AMBER
-	rm.emission_energy_multiplier = 0.6
+	rm.emission = UiStyle.RED
+	rm.emission_energy_multiplier = 1.6
+	rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	ring.material_override = rm
-	ring.scale = Vector3(1, 0.2, 1)
+	ring.scale = Vector3(1, 0.15, 1)
 	stage.add_child(ring)
 	_disc.append(ring)
 	cam = Camera3D.new()
 	cam.fov = 34.0
 	stage.add_child(cam)
-	# The car sits right of centre (the stats are on the left).
 	cam.position = Vector3(-2.6, 1.9, 8.6)
 	cam.look_at(Vector3(-2.6, 0.45, 0), Vector3.UP)
 	cam.current = true
+
+
+const _FLOOR_SHADER_CODE := """
+shader_type spatial;
+render_mode cull_back;
+void fragment() {
+	vec3 wp = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	float r = length(wp.xz);
+	ALBEDO = vec3(0.012, 0.013, 0.016);
+	ROUGHNESS = mix(0.16, 0.5, smoothstep(4.0, 14.0, r));
+	METALLIC = 0.0;
+	SPECULAR = 0.6;
+	// A faint brushed-metal grid of seams, fading out.
+	vec2 g = abs(fract(wp.xz / 3.0 + 0.5) - 0.5);
+	float seam = smoothstep(0.008, 0.0, min(g.x, g.y)) * (1.0 - smoothstep(4.5, 9.0, r));
+	ALBEDO += vec3(0.018) * seam;
+}
+"""
+## A tiny equirectangular "studio": black, two long overhead softboxes, a
+## warm wall strip, a red one behind. Only used for reflections.
+static func _studio_panorama() -> Texture2D:
+	var w := 256
+	var h := 128
+	var img := Image.create(w, h, false, Image.FORMAT_RGBF)
+	for y in h:
+		var lat := (0.5 - float(y) / h) * PI   # +up
+		for x in w:
+			var lon := float(x) / w * TAU
+			var c := Color(0.01, 0.01, 0.012)
+			# Overhead softboxes: two long strips across the ceiling.
+			if lat > 0.75:
+				var sx := sin(lon)
+				if absf(sx - 0.35) < 0.12 or absf(sx + 0.35) < 0.12:
+					c = Color(3.2, 3.2, 3.3)
+			# A horizon strip all round (wall light).
+			if absf(lat - 0.12) < 0.035:
+				c = Color(0.9, 0.92, 1.0)
+			# Red strip behind.
+			if absf(lat - 0.2) < 0.06 and absf(lon - PI) < 0.5:
+				c = Color(2.2, 0.15, 0.12)
+			img.set_pixel(x, y, c)
+	return ImageTexture.create_from_image(img)
 
 
 func show_car(spec: Dictionary) -> void:
@@ -111,6 +185,7 @@ func show_car(spec: Dictionary) -> void:
 	car.rotation.y = 0.0
 	_measure()
 	car.rotation.y = _yaw
+	_swoop = 0.0 if Settings.reduce_motion else 1.0
 	_frame()
 
 
@@ -138,7 +213,9 @@ func _measure() -> void:
 	var k := disc_r / 4.3
 	for d in _disc:
 		d.scale = Vector3(k, d.scale.y, k)
-	_radius = Vector2(disc_r, maxf(box.size.y * 0.5, _centre.y)).length() * 1.02
+	# Frame the car itself (large in the showroom); the disc may run past
+	# the edges, that reads as floor.
+	_radius = Vector2(half_xz * 0.86, maxf(box.size.y * 0.5, _centre.y)).length()
 
 
 ## Camera distance and lens shift so the sphere sits in `focus` at any aspect.
@@ -158,7 +235,11 @@ func _frame() -> void:
 	var cy := 1.0 - r.get_center().y / size.y * 2.0
 	var a := atan(minf(r.size.x / size.x * th, r.size.y / size.y * tv))
 	var dist := _radius / sin(a)
-	var dir := Vector3(0, ELEV, 1).normalized()
+	# Cinematic: arrives from further out and lower, then breathes slowly.
+	var e := _swoop * _swoop
+	dist *= 1.0 + 0.35 * e
+	var elev := ELEV - 0.08 * e + (0.0 if Settings.reduce_motion else 0.035 * sin(_t * 0.31))
+	var dir := Vector3(0, elev, 1).normalized()
 	cam.position = _centre + dir * dist
 	cam.look_at(_centre, Vector3.UP)
 	cam.h_offset = -cx * dist * th
@@ -179,6 +260,8 @@ func _process(dt: float) -> void:
 		size = (get_parent() as Control).size
 	if size.x > 8.0 and Vector2i(size) != vp.size:
 		vp.size = Vector2i(size)
+	_t += dt
+	_swoop = move_toward(_swoop, 0.0, dt * 1.3)
 	if car:
 		_frame()  # (cheap; follows window/layout changes, iPad and wide phones)
 		if not _drag:

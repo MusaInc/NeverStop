@@ -46,6 +46,16 @@ var _faded := {}
 var _near_q := PhysicsShapeQueryParameters3D.new()
 var _near_sphere := SphereShape3D.new()
 var _prev_speed := 0.0
+# Cinema (title) shots: [angle from the nose (rad), distance, height, fov, drift rad/s].
+const _SHOTS := [[0.62, 7.6, 0.85, 30.0, 0.05], [1.62, 9.5, 1.15, 26.0, -0.035],
+	[2.55, 8.8, 2.3, 36.0, 0.04], [0.18, 10.5, 0.7, 24.0, 0.03], [-1.2, 8.2, 1.6, 32.0, -0.05]]
+const _SHOT_LEN := 9.0
+var _shot_t := 0.0
+var _shot_i := 0
+var _cine_angle := 0.6
+var _cine_dist := 8.0
+var _cine_h := 1.0
+var _cine_heading := Vector3.FORWARD
 
 
 func _ready() -> void:
@@ -105,6 +115,17 @@ func chase() -> void:
 	mode = "chase"
 
 
+## The title's showcase: slow, low, long-lens shots of the car as it drives
+## (front three-quarter, tracking side, rear three-quarter, nose-on), each
+## drifting round the car and blending into the next – never a cut.
+func cinema() -> void:
+	if mode != "cinema":
+		_shot_t = 0.0
+		_shot_i = 0
+		_cine_angle = _SHOTS[0][0]
+	mode = "cinema"
+
+
 func _physics_process(dt: float) -> void:
 	Prof.begin("camera")
 	# Physics-rate so the lens moves in lockstep with the car (no jitter
@@ -118,6 +139,8 @@ func _physics_process(dt: float) -> void:
 			_orbit(dt)
 		"fixed":
 			_fixed(dt)
+		"cinema":
+			_cinema(dt)
 		_:
 			_chase(dt)
 	_apply_shake(dt)
@@ -290,6 +313,66 @@ func _orbit(dt: float) -> void:
 	global_position = global_position.lerp(want, 1.0 - exp(-3.0 * dt))
 	look_at(cp + Vector3.UP * 0.5, Vector3.UP)
 	cam.fov = lerpf(cam.fov, fit_fov(52.0), 1.0 - exp(-2.0 * dt))
+
+
+func _cinema(dt: float) -> void:
+	var car := target
+	var cp := car.global_position
+	var fwd := -car.global_basis.z
+	fwd.y = 0.0
+	if fwd.length() < 0.2:
+		fwd = _cine_heading
+	fwd = fwd.normalized()
+	# The rig follows the heading slowly, so corners swing the view gracefully.
+	_cine_heading = _slerp_flat(_cine_heading, fwd, 1.0 - exp(-0.9 * dt)) if not _snap else fwd
+	_shot_t += dt
+	if _shot_t > _SHOT_LEN:
+		_shot_t = 0.0
+		_shot_i = (_shot_i + 1) % _SHOTS.size()
+	var shot: Array = _SHOTS[_shot_i]
+	# Each shot drifts; the move to the next one is a slow ease (about 2 s).
+	var target_angle: float = float(shot[0]) + float(shot[4]) * _shot_t
+	var k := 1.0 - exp(-0.8 * dt)
+	if _snap:
+		k = 1.0
+	_cine_angle = lerp_angle(_cine_angle, target_angle, k)
+	_cine_dist = lerpf(_cine_dist, float(shot[1]), k)
+	_cine_h = lerpf(_cine_h, float(shot[2]), k)
+	var dir := _cine_heading.rotated(Vector3.UP, _cine_angle)
+	var lens := cp + dir * _cine_dist + Vector3.UP * _cine_h
+	var look := cp + Vector3.UP * 0.75
+	# Frame the car off-centre (the title's panels sit on the left).
+	var to_car := (look - lens)
+	to_car.y = 0.0
+	if to_car.length() > 0.1 and absf(frame_shift) > 0.01:
+		var left := Vector3(to_car.z, 0.0, -to_car.x).normalized()
+		look += left * frame_shift * 0.55 * (_cine_dist / 8.0)
+	var space := get_world_3d().direct_space_state
+	var from := cp + Vector3.UP * 1.0
+	_query.transform = Transform3D(Basis(), from)
+	_query.motion = lens - from
+	_query.exclude = [car.get_rid()]
+	var frac := space.cast_motion(_query)
+	if frac.size() == 2 and frac[0] < 1.0:
+		lens = from + (lens - from) * maxf(frac[0], 0.25)
+	_ray.from = lens + Vector3.UP * 1.0
+	_ray.to = lens - Vector3.UP * 1.5
+	_ray.exclude = [car.get_rid()]
+	var hit := space.intersect_ray(_ray)
+	if not hit.is_empty():
+		lens.y = maxf(lens.y, (hit["position"] as Vector3).y + 0.45)
+	if _snap:
+		_pos = lens
+		_look = look
+	else:
+		# Glide: the lens itself is smoothed (a dolly, not a locked mount).
+		_pos = _pos.lerp(lens, 1.0 - exp(-5.0 * dt))
+		_look = _look.lerp(look, 1.0 - exp(-8.0 * dt))
+	_snap = false
+	global_position = _pos
+	if _pos.distance_to(_look) > 0.1:
+		look_at(_look, Vector3.UP)
+	cam.fov = lerpf(cam.fov, fit_fov(float(shot[3])), 1.0 - exp(-1.2 * dt))
 
 
 func _fixed(dt: float) -> void:

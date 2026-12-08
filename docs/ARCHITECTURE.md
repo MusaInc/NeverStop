@@ -77,12 +77,16 @@ Everything else is a plain node or RefCounted built in code.
   multiplier; heavy crashes break the chain.
 - `SaveData` (autoload) – offline profile, atomic saves with backup
   recovery. `Progression` – 14 challenges, 5 starting locations.
-- `Hud`, `Minimap`, `TouchDrive`, `Menus` (title, garage with `GarageView`
-  turntable, records, settings, pause, results), `UiStyle`.
+- `Hud`, `Minimap`, `TouchDrive`, `Menus` (title over the cinematic camera,
+  garage showroom with `GarageView`, maps, career, settings, pause, results),
+  `LoadingScreen` (logo intro). `UiStyle` is the design system: colour tokens,
+  Saira fonts, the theme and button kinds (primary / secondary / ghost /
+  tab), slanted draw helpers, the entrance motion; `logo_sweep.gdshader` is
+  the logo's metallic light sweep. See `docs/UI.md`.
 - `AudioDirector` – rpm-crossfaded engine loops, tyres, wind, scrape, 3-D
   sirens with doppler on the nearest four, helicopter, crash one-shots,
   heat-driven music stems, buses + limiter.
 - `VehicleFx` – pooled MultiMesh particles (smoke, sparks, fire), skid
   marks, debris chunks. `SpeedFx` – speed streaks.
 - `ChaseCamera` – smoothed heading, speed FOV/distance, wall pull-in,
-  ground clamp, trauma shake, bust orbit.
+  ground clamp, trauma shake, bust orbit, the title's `cinema` shots.
