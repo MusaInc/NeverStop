@@ -222,7 +222,7 @@ func test_2g_police_pressure() -> void:
 	note("combat 90 s heat 2: contacts %d (%.1f/min), spins %d, pits %d, self-wrecks %d, player wrecks %d, police within 25 m %.0f%% of the time, nearest avg %.0f m, bust peak %.2f" % [
 		c["contacts"], float(c["contacts"]) / t * 60.0, c["spins"], c["pits"], c["self_wrecks"], c["player_wrecks"],
 		float(c["near_t"]) / t * 100.0, float(c["nearest_sum"]) / maxf(float(c["nearest_n"]), 1.0), c["bust_peak"]])
-	note("wrecked because: %s; PIT aligns %d, strikes %d; states %s; hard hits by %s" % [c.get("why", {}), c.get("aligns", 0), c.get("strikes", 0), c.get("states", {}), c.get("hit_by", {})])
+	note("wrecked because: %s; PIT aligns %d, strikes %d; states %s; hard hits by %s; touches %d (%d above 54 km/h, %.1f s in contact)" % [c.get("why", {}), c.get("aligns", 0), c.get("strikes", 0), c.get("states", {}), c.get("hit_by", {}), c.get("touches", 0), c.get("fast_touches", 0), c.get("touch_t", 0.0)])
 	check(float(c["time"]) > 80.0, "the chase ran")
 	d.no_bust = false
 
@@ -729,6 +729,63 @@ func _civ_to_ram(tried: Array) -> Dictionary:
 			civ = c
 			break
 	return civ
+
+
+## Rollover (2026-12-08): a heavy car T-boning the player's side at speed
+## rolls it over; it then rights itself where it lies (no lane teleport).
+func test_2h_side_hit_rolls_and_rights() -> void:
+	game.args["nopolice"] = "1"
+	await _start(1, false)
+	game.args.erase("nopolice")
+	await _frames(60)
+	var pl: Car = game.player
+	var at := pl.global_position
+	var road := -pl.global_basis.z
+	road.y = 0.0
+	road = road.normalized()
+	# Player stopped across the road; a heavy unit comes down the road into its side.
+	var across := Vector3(-road.z, 0.0, road.x)
+	pl.place(Transform3D(Basis.looking_at(across, Vector3.UP), Vector3(at.x, _ground_y(at) + 0.4, at.z)), Vector3.ZERO)
+	await _frames(20)
+	var spec := CarCatalog.police_spec("heavy")
+	var r := Car.new()
+	r.name = "RollRammer"
+	r.setup(spec, "civilian")
+	game.add_child(r)
+	var start := at - road * 18.0
+	r.place(Transform3D(Basis.looking_at(road, Vector3.UP), Vector3(start.x, _ground_y(start) + 0.3, start.z)), road * 24.0)
+	var min_up := 1.0
+	var rolled_at := Vector3.INF
+	var self_righted := false
+	var jump := 0.0
+	var last := pl.global_position
+	for i in 60 * 4:
+		await get_tree().physics_frame
+		self_righted = self_righted or pl.righting_t > 0.0
+		jump = maxf(jump, pl.global_position.distance_to(last))
+		last = pl.global_position
+		if r.global_position.distance_to(pl.global_position) > 3.0 and i < 30:
+			r.linear_velocity = road * 24.0   # (keep coming until contact)
+		min_up = minf(min_up, pl.global_basis.y.y)
+		if pl.rolls > 0 and rolled_at == Vector3.INF:
+			rolled_at = pl.global_position
+	note("rolls %d, lowest up.y %.2f" % [pl.rolls, min_up])
+	check(pl.rolls > 0, "a hard side hit from a heavy car starts a roll")
+	check(min_up < 0.65, "it tipped hard – onto two wheels or right over (up.y %.2f)" % min_up)
+	var upright_t := -1.0
+	for i in 60 * 8:
+		await get_tree().physics_frame
+		self_righted = self_righted or pl.righting_t > 0.0
+		jump = maxf(jump, pl.global_position.distance_to(last))
+		last = pl.global_position
+		if pl.global_basis.y.y > 0.9 and pl.linear_velocity.length() < 2.0 and pl.righting_t <= 0.0:
+			upright_t = i / 60.0
+			break
+	note("upright again after %.1f s, %.1f m from where it rolled" % [upright_t, pl.global_position.distance_to(rolled_at) if rolled_at != Vector3.INF else -1.0])
+	check(upright_t >= 0.0, "it rights itself")
+	check(self_righted or min_up > 0.3, "it turned itself upright (or landed on its wheels)")
+	check(jump < 3.0, "righted where it lay, never teleported (largest jump in a frame %.1f m)" % jump)
+	r.queue_free()
 
 
 func _ground_y(p: Vector3) -> float:

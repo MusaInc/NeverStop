@@ -110,8 +110,8 @@ var ambush: AmbushPlanner
 const TAIL_CAP := [2, 3, 3, 4]
 ## Attackers allowed to work the player from behind at once, by heat: from
 ## heat 2 a second one takes the other side (a pincer).
-const ATTACKERS := [1, 1, 2, 3]
-const TAIL_REST := [4.0, 3.0, 2.0, 1.2]   # s between tail attackers, by heat
+const ATTACKERS := [4, 5, 6, 8]
+const TAIL_REST := [1.5, 1.0, 0.6, 0.3]   # s between tail attackers, by heat
 
 
 func setup(p_game: Node, p_net: RoadNet, p_player: Car, p_camera: ChaseCamera) -> void:
@@ -291,6 +291,7 @@ func _physics_process(dt: float) -> void:
 
 
 var _was_spun := false
+var _was_touching := false
 
 
 func _sample_combat(dt: float, pp: Vector3) -> void:
@@ -306,6 +307,18 @@ func _sample_combat(dt: float, pp: Vector3) -> void:
 			nd = minf(nd, u.car.global_position.distance_to(pp))
 	if nd < 25.0:
 		combat["near_t"] += dt
+	var touching := false
+	for b in player.get_colliding_bodies():
+		if b is Car and (b as Car).role == "police":
+			touching = true
+			break
+	if touching:
+		combat["touch_t"] = float(combat.get("touch_t", 0.0)) + dt
+		if not _was_touching:
+			combat["touches"] = int(combat.get("touches", 0)) + 1
+			if player.speed > 15.0:
+				combat["fast_touches"] = int(combat.get("fast_touches", 0)) + 1
+	_was_touching = touching
 	if Engine.get_physics_frames() % 30 == 0:
 		var hs: Dictionary = combat.get("states", {})
 		for u in units:
@@ -680,9 +693,9 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 	if sees and d < 70.0:
 		match u.role:
 			"aggressor", "heavy":
-				u.state = "ram" if (u.aggression > 0.45 or level() >= 4) else "pursue"
+				u.state = "ram"
 			_:
-				u.state = "ram" if (level() >= 3 and u.aggression > 0.7 and d < 25.0 and not ahead_of_player) else "pursue"
+				u.state = "ram" if (d < 60.0 and not ahead_of_player) else "pursue"
 		# A paced number of attackers from behind (the threat is meant to come
 		# from ahead): the rest of the tail hangs back until it's their turn.
 		if u.state == "ram" or (u.state == "pursue" and d < 30.0):
@@ -705,7 +718,7 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 					drv.direct_target = pp
 			elif d < 40.0 and not ahead_of_player:
 				# Waiting its turn: a visible following gap, not a bumper.
-				var gap := 18.0 + player.speed * 0.25
+				var gap := 8.0 + player.speed * 0.12
 				drv.direct_target = pp - player_fwd * gap + side * u.flank * 1.6
 				drv.speed_cap = maxf(player.speed + (3.0 if d > gap else -3.0), 6.0)
 		"ram":
@@ -789,12 +802,12 @@ func _pit(u: PoliceUnit, d: float) -> void:
 		# Close the gap fast from behind, match speed when there.
 		var gap := (spot - c.global_position).dot(pf)
 		drv.speed_cap = maxf(player.speed + clampf(gap * 0.9, -4.0, 16.0), 6.0)
-		var lined_up := absf(along + (ps.z * 0.5 - cs.z * 0.5)) < cs.z * 0.45 and across > lat * 0.55 and across < lat * 1.8 and dv < 5.0
+		var lined_up := absf(along + (ps.z * 0.5 - cs.z * 0.5)) < cs.z * 0.7 and across > lat * 0.4 and across < lat * 2.2 and dv < 8.0
 		if lined_up and player.speed > 8.0:
 			u.pit_phase = "strike"
 			u.pit_t = 0.0
 			combat["strikes"] = int(combat.get("strikes", 0)) + 1
-		elif u.pit_t > 3.5:
+		elif u.pit_t > 1.4:
 			# Can't line up (corners, traffic): just ram the quarter for a bit.
 			u.pit_phase = "ram"
 			u.pit_t = 0.0
@@ -802,13 +815,13 @@ func _pit(u: PoliceUnit, d: float) -> void:
 		drv.direct_target = pp - pf * 1.6 + side * u.pit_side * 1.2
 		drv.lead_max = 1.2
 		drv.speed_cap = player.speed + 22.0
-		if u.pit_t > 3.0:
+		if u.pit_t > 4.0:
 			u.pit_phase = ""
 	else:
 		# Strike: turn into the rear quarter, a touch faster than the player.
 		# (Aim past the centre line: the nose cuts into the quarter, not beside it.)
 		drv.direct_target = pp - pf * (ps.z * 0.38) - side * u.pit_side * 0.7
-		drv.speed_cap = player.speed + 6.0
+		drv.speed_cap = player.speed + 10.0
 		if u.pit_t > 1.2:
 			u.pit_phase = "align"
 			u.pit_t = 0.0

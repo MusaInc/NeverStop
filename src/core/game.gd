@@ -1043,6 +1043,11 @@ func _on_player_damaged(kind: String, what: Variant, at: Vector3) -> void:
 			if hud:
 				hud.notice("ENGINE OVERHEATING")
 			Settings.haptic(40, 0.4)
+		"rollover":
+			if hud:
+				hud.notice("ROLLOVER!")
+			camera.shake(0.5)
+			Settings.haptic(90, 1.0)
 
 
 func _on_repaired(_at: Vector3) -> void:
@@ -1120,7 +1125,7 @@ func _physics_process(dt: float) -> void:
 			if arena.on_surface(player.global_position, 0.0):
 				arena.right_car(player)
 	elif state == State.PLAYING or state == State.MENU:
-		if player.upside_time > 2.0 or (Input.is_action_just_pressed("recover") and state == State.PLAYING):
+		if player.upside_time > 6.0 or (Input.is_action_just_pressed("recover") and state == State.PLAYING):
 			recover_player()
 		elif player.stuck_time > 3.5 and not player.disabled and director.bust < 0.05:
 			recover_player()
@@ -1158,7 +1163,14 @@ func _notification(what: int) -> void:
 ## The 360: points (a clean exit pays more, tops up NOS and lifts the
 ## chain), a lens punch and a haptic tick, all readable with the sound off.
 func _on_player_stunt(kind: String, clean: bool) -> void:
-	if state != State.PLAYING or kind != "360":
+	if state != State.PLAYING:
+		return
+	if kind == "uturn":
+		if score:
+			score.award("SLIDE U-TURN", 250.0)
+		Settings.haptic(20, 0.35)
+		return
+	if kind != "360":
 		return
 	if score:
 		score.award("CLEAN 360" if clean else "360", 900.0 if clean else 350.0)

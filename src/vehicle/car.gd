@@ -109,6 +109,15 @@ var nitro_amount := 1.0
 var disabled := false          # wrecked: no drive, no steering
 var stuck_time := 0.0
 var upside_time := 0.0
+## Rollover (player, 2026-12-08 owner: "have my car roll"): a hard side hit
+## or a fast sideways trip tips the car over. While roll_t > 0 the roll
+## damping and air levelling let it tumble; once it comes to rest on its
+## side or roof it rights itself in place (righting_t) instead of being
+## teleported back to a lane.
+var roll_t := 0.0
+var righting_t := 0.0
+var rolls := 0
+const ROLL_DV := 15.0
 var steer_angle := 0.0
 var last_impact_time := -10.0
 var last_impact_strength := 0.0
@@ -156,7 +165,12 @@ var _drift_age := 0.0
 var _drift_exit_t := 0.0
 var _counter_t := 0.0
 var _hb_prev := false
-## The 360 (double-tap DRIFT at full lock while sliding).
+## Over-rotation (2026-12-08 rework – no double-tap, owner: "part of the
+## same control"): hold a drift at full lock with DRIFT held (or full
+## throttle) once it's at its widest angle and the car keeps rotating;
+## how hard you push sets how fast. Ease the wheel off and it stops where
+## it is – back into the drift under ~110°, a slide-round U-turn past that,
+## all the way round is the 360.
 var spin_active := false
 var spin_side := 0.0
 var spin_progress := 0.0        # 0..1 of the full rotation (HUD)
@@ -165,9 +179,12 @@ var _spin_u := 0.0              # unwrapped body angle vs travel (rad)
 var _spin_t := 0.0
 var _spin_v0 := 0.0
 var _beta_prev := 0.0
-const DOUBLE_TAP := 0.45
-var _hb_down_t := -10.0
-var _hb_len := 1.0
+var _push_t := 0.0
+## After a slide U-turn: hold the heading while the tyres scrub the old
+## travel off (grip alone swung the body back round), then drive away.
+var _uturn_t := 0.0
+const OVER_HOLD := 0.3          # s pushed at the widest angle before it rotates on
+const UTURN_A := 110.0          # deg: released past this = a U-turn, not a drift
 ## Seconds of a police spin-out left (no yaw help).
 var spin_out_t := 0.0
 var _tyre_f := Vector3.ZERO      # planar sum of the tyre forces this step
@@ -844,6 +861,19 @@ func _physics_process(dt: float) -> void:
 			var dk := 1.0 if spin_active else drift_amt
 			want = lerpf(want, d.x, dk)
 			assist = lerpf(assist, d.y, dk)
+		if _uturn_t > 0.0:
+			_uturn_t -= get_physics_process_delta_time()
+			var fwd_v := vel.dot(-global_basis.z)
+			if fwd_v > 1.0 or speed < 1.0 or spin_out_t > 0.0:
+				_uturn_t = 0.0
+			else:
+				want = 0.0
+				assist = 1.0
+				var avu := angular_velocity
+				angular_velocity = Vector3(avu.x, avu.y * 0.8, avu.z)
+				var hv := Vector3(vel.x, 0.0, vel.z)
+				if hv.length() > 0.1:
+					apply_central_force(-hv.normalized() * mass * GRAVITY * minf(mu, 1.2) * 0.85)
 		# Spun out by a big hit: the tyres alone, briefly (no yaw help).
 		if spin_out_t > 0.0 and not spin_active:
 			assist = minf(assist, lerpf(0.9, 0.08, clampf(spin_out_t / 0.5, 0.0, 1.0)))
@@ -851,15 +881,16 @@ func _physics_process(dt: float) -> void:
 		apply_torque(up * clampf(dyaw, -3.0, 3.0) * inertia.y * assist * 10.0)
 		# Damp roll/pitch wobble.
 		var rp := angular_velocity - up * yaw_rate
-		apply_torque(-rp * inertia.x * 1.2)
+		apply_torque(-rp * inertia.x * (0.15 if roll_t > 0.0 else 1.2))
 	elif ground == 0:
 		airtime += dt
 		_air_peak_fall = minf(_air_peak_fall, vel.y)
 		# Air: level out slowly, nose follows the arc a little, small yaw control.
 		var target_up := Vector3.UP
 		var axis := up.cross(target_up)
-		apply_torque(axis * inertia.x * spec.get("air_level", 3.5))
-		apply_torque(-angular_velocity * inertia.x * 1.4)
+		var lvl := 0.0 if roll_t > 0.0 else 1.0
+		apply_torque(axis * inertia.x * spec.get("air_level", 3.5) * lvl)
+		apply_torque(-angular_velocity * inertia.x * (0.1 if roll_t > 0.0 else 1.4))
 		apply_torque(Vector3.UP * -str_in * inertia.y * 1.2)
 	if ground > 0:
 		if _was_air and airtime > 0.25:
@@ -873,6 +904,19 @@ func _physics_process(dt: float) -> void:
 		upside_time += dt
 	else:
 		upside_time = 0.0
+	roll_t = maxf(0.0, roll_t - dt)
+	# On its roof or side and touching something: metal on tarmac grinds to
+	# a halt (the tyres' friction was all it had – it slid like ice).
+	if up.y < 0.4 and get_contact_count() > 0 and righting_t <= 0.0:
+		var hv := Vector3(vel.x, 0.0, vel.z)
+		var hs := hv.length()
+		if hs > 0.05:
+			var decel := minf(13.0, hs / maxf(dt, 0.001))
+			apply_central_force(-hv / hs * mass * decel)
+		apply_torque(-angular_velocity * inertia.x * 0.8)
+		scraping = 1.0
+	if role == "player" and not disabled:
+		_righting(dt, up)
 	if speed < 1.5 and (throttle > 0.3 or brake > 0.5) and not disabled:
 		stuck_time += dt
 	else:
@@ -928,14 +972,6 @@ func _physics_process(dt: float) -> void:
 ## Drift mode on/off, side swaps and the 360's trigger (see drift_mode).
 func _drift_state(dt: float, beta: float, beta_full: float, str_in: float, thr: float, brk: float, slide: float, ground: int) -> void:
 	var hb_edge := handbrake and not _hb_prev
-	# Double-tap: a press that starts within DOUBLE_TAP of the start of a
-	# short previous press (two quick taps of DRIFT, not a held button).
-	var double_tap := false
-	if hb_edge:
-		double_tap = _time - _hb_down_t < DOUBLE_TAP and _hb_len < 0.32
-		_hb_down_t = _time
-	if handbrake:
-		_hb_len = _time - _hb_down_t
 	_hb_prev = handbrake
 	var dbeta := wrapf(beta_full - _beta_prev, -PI, PI)
 	_beta_prev = beta_full
@@ -947,8 +983,23 @@ func _drift_state(dt: float, beta: float, beta_full: float, str_in: float, thr: 
 		_spin_u += dbeta
 		_spin_t += dt
 		spin_progress = clampf(_spin_u * spin_side / TAU, 0.0, 1.0)
-		var left := TAU - _spin_u * spin_side
-		if left < deg_to_rad(18.0):
+		var turned := _spin_u * spin_side
+		var left := TAU - turned
+		var into_s := str_in * spin_side
+		if into_s < 0.35 and not handbrake and left >= deg_to_rad(18.0) and turned < deg_to_rad(250.0):
+			# Let go: it stops rotating where it is (past ~250° it's nearly
+			# round – it comes the rest of the way and lines up with travel).
+			_end_spin(false, false)
+			if turned < deg_to_rad(UTURN_A) and speed > 6.0:
+				drift_mode = true
+				drift_side = spin_side
+				_drift_age = 0.0
+				_drift_exit_t = 0.0
+			elif turned >= deg_to_rad(UTURN_A):
+				_uturn_t = 1.2
+				drift_amt = 0.0   # (the drift controller would curve the path on)
+				stunt.emit("uturn", true)
+		elif left < deg_to_rad(18.0):
 			# Clean: the wheel centred (or catching) as it comes round.
 			var clean := str_in * spin_side < 0.45 and speed > _spin_v0 * 0.35
 			_end_spin(true, clean)
@@ -956,13 +1007,18 @@ func _drift_state(dt: float, beta: float, beta_full: float, str_in: float, thr: 
 				drift_mode = true
 				drift_side = spin_side
 				_drift_age = 0.0
-		elif ground < 2 and _spin_t > 0.2 or speed < 3.5 or _spin_t > 2.2:
+		elif ground < 2 and _spin_t > 0.2 or speed < 3.0 or _spin_t > 4.0:
 			_end_spin(false, false)
 	elif drift_mode:
 		_drift_age += dt
 		var into := str_in * drift_side
-		# The 360: a fresh DRIFT press at (near) full lock into the slide.
-		if double_tap and into > 0.7 and speed > 11.0 and beta * drift_side > deg_to_rad(10.0) and _drift_age > 0.18 and ground >= 3:
+		# Pushed past the limit: full lock with DRIFT held (or full throttle)
+		# at the drift's widest angle for a moment – it rotates on.
+		var widest := deg_to_rad(float(spec.get("drift_max", 44.0))) * 0.8
+		var pushing := into > 0.85 and (handbrake or thr > 0.9) and beta * drift_side > widest and speed > 9.0 and ground >= 3
+		_push_t = _push_t + dt if pushing else 0.0
+		if _push_t > OVER_HOLD:
+			_push_t = 0.0
 			_start_spin(beta)
 			return
 		# Flick across into the next bend: full opposite lock with a DRIFT
@@ -1033,7 +1089,11 @@ func _drift_control(beta: float, str_in: float, thr: float, mu: float, fs: float
 		# middle and easing into the exit; the car keeps sliding the way it
 		# was going, curving gently and scrubbing a little speed.
 		var left := maxf(TAU - _spin_u * side, 0.0)
-		var rate := clampf(sqrt(2.0 * SPIN_DECEL * left), 3.0, SPIN_RATE_MAX)
+		# How hard you push sets the rate: just past the lock point a slow
+		# swing, full lock + DRIFT a quick one. Eases into the exit.
+		var push := clampf((str_in * side - 0.35) / 0.65, 0.0, 1.0)
+		var top_rate := SPIN_RATE_MAX * lerpf(0.4, 1.0, push) * (1.0 if handbrake else 0.85)
+		var rate := clampf(sqrt(2.0 * SPIN_DECEL * left), 2.0, maxf(top_rate, 2.0))
 		a_lat = mu * GRAVITY * 0.22
 		var path_rate := -side * a_lat / maxf(v, 6.0)
 		# (No forward-sign flip: half-way round the car is travelling backwards.)
@@ -1227,10 +1287,12 @@ func _handle_impacts() -> void:
 			amount *= 1.3
 			if dv > 4.0:
 				puncture = 1.0
+	# (AI cars take more than the player, but not so much they catch fire
+	# from a couple of bumps: owner 2026-12-08, was civilian 1.6 / police 2.2.)
 	if role == "civilian":
-		amount *= 1.6
+		amount *= 1.15
 	elif role == "police":
-		amount *= 2.2  # (cops crash out spectacularly; the player is the tough one)
+		amount *= 1.35
 	# Workshop: a ram bar shields the nose, plating the whole car.
 	if side == "front":
 		amount *= float(spec.get("front_armour", 1.0))
@@ -1274,6 +1336,20 @@ func _handle_impacts() -> void:
 		grip_loss = clampf(dv / 30.0, 0.2, 0.8)
 	# Arcade: the player's car shrugs off most of the spin from a ram (police
 	# PIT you, they don't pirouette you into a wall).
+	if role == "player" and roll_t <= 0.0 and righting_t <= 0.0 and (side == "left" or side == "right"):
+		# Hit hard on a side (a T-bone, a heavy unit, a fast slide into
+		# something): over she goes, away from the blow.
+		# (dv is our own velocity change on the contact frame – a fraction of
+		# the blow. Use the closing speed across our side before contact.)
+		var heavy_k := 1.0
+		var closing := dv
+		if other is Car:
+			var oc0 := other as Car
+			heavy_k = clampf(oc0.mass / mass, 0.7, 1.6)
+			var rgt := global_basis.x
+			closing = maxf(dv, absf((oc0._prev_vel - _prev_vel).dot(rgt)))
+		if closing * heavy_k > ROLL_DV * 1.4:
+			_start_roll(1.0 if side == "left" else -1.0, closing * heavy_k / 1.4)
 	if role == "player" and other is Car:
 		var av := angular_velocity
 		var oc2 := other as Car
@@ -1307,6 +1383,55 @@ func _handle_impacts() -> void:
 		Prof.begin("car_wrecked_signal")
 		wrecked.emit()
 		Prof.end("car_wrecked_signal")
+
+
+## Tip the car over: `dir` +1 rolls it to the right (hit on its left).
+func _start_roll(dir: float, dv: float) -> void:
+	var fwd := -global_basis.z
+	var k := clampf((dv - ROLL_DV) / 12.0, 0.0, 1.0)
+	roll_t = lerpf(1.6, 2.6, k)
+	rolls += 1
+	spin_out_t = maxf(spin_out_t, 0.6)
+	drift_mode = false
+	# Roll about the forward axis (ω along -Z with +dir carries the roof to
+	# the right), with a hop so the low side clears the road instead of
+	# digging in.
+	var av := angular_velocity
+	angular_velocity = av + fwd * dir * lerpf(5.0, 8.5, k)
+	linear_velocity += Vector3.UP * lerpf(3.0, 5.0, k)
+	damaged.emit("rollover", k, global_position)
+
+
+## Back on its wheels where it lies: once a rolled car has (nearly) stopped
+## on its side or roof, lift it a little and turn it upright over ~0.6 s.
+func _righting(dt: float, up: Vector3) -> void:
+	if righting_t > 0.0:
+		righting_t -= dt
+		var axis := up.cross(Vector3.UP)
+		apply_central_force(Vector3.UP * mass * GRAVITY * (1.25 if up.y < 0.6 else 0.9))
+		apply_torque(axis * inertia.x * 40.0 - angular_velocity * inertia.x * 6.0)
+		if up.y > 0.93 or righting_t <= 0.0:
+			righting_t = 0.0
+			if up.y < 0.6:
+				# Didn't make it (wedged): stand it up directly.
+				var f := -global_basis.z
+				f.y = 0.0
+				if f.length_squared() < 0.01:
+					f = Vector3.FORWARD
+				global_transform = Transform3D(Basis.looking_at(f.normalized(), Vector3.UP), global_position + Vector3.UP * 0.8)
+				angular_velocity = Vector3.ZERO
+			upside_time = 0.0
+		return
+	if up.y < 0.45 and linear_velocity.length() < 4.0 and angular_velocity.length() < 1.5 and roll_t < 1.0:
+		_settle_t += dt
+		if _settle_t > 0.5:
+			_settle_t = 0.0
+			righting_t = 0.9
+	else:
+		_settle_t = 0.0
+
+
+var _settle_t := 0.0
 
 
 ## Where on the car the hit landed decides what breaks: lamps at the

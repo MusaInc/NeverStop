@@ -1,7 +1,7 @@
 shader_type spatial;
 // Automotive base coat and dielectric clearcoat. Godot's sky and local
 // probes carry reflections; direct sun glints support the web renderer.
-render_mode blend_mix, cull_back;
+render_mode blend_mix, cull_disabled;
 
 uniform vec3 base_color : source_color = vec3(0.7);
 uniform float metallic = 0.45;
@@ -159,5 +159,16 @@ void fragment() {
 		vec3 flake_col = mix(base, vec3(1.0), 0.68) * (fine_sparkle + broad_shimmer) * resolve * flake * metallic * (1.0 - wear);
 		vec3 sun_hi = (vec3(glint * coat_k) + flake_col) * (1.0 - night) * bake_ao * (1.0 - chip);
 		EMISSION = env_refl * env_w * mix(1.0, 0.45, night) * fake_keep() + sun_hi;
+	}
+	// Inside of the shell (a dent pushed in, a panel gone, the camera in a
+	// crush): dark bare metal instead of nothing (cars read hollow, owner
+	// 2026-12-08). Godot flips NORMAL for back faces with cull_disabled.
+	if (!FRONT_FACING) {
+		ALBEDO = vec3(0.035, 0.036, 0.04);
+		METALLIC = 0.2;
+		ROUGHNESS = 0.85;
+		SPECULAR = 0.2;
+		EMISSION = vec3(0.0);
+		CLEARCOAT = 0.0;
 	}
 }

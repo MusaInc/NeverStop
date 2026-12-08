@@ -7,7 +7,7 @@ extends Node
 ##   turn-in      a full-lock stab at crawl speed builds yaw smoothly (no snap)
 ##   drift        handbrake entry, angle set by steering, held on throttle,
 ##                clean exit, and linked left-right
-##   360          the deliberate spin (double-tap DRIFT at full lock while
+##   360          the pushed spin (full lock + DRIFT held at the drift's limit while
 ##                sliding) carries the car through a full turn while moving
 ##                and exits clean; normal drifts never turn into one
 
@@ -184,36 +184,40 @@ func test_linked_drifts(t) -> void:
 		await _done(car)
 
 
-## The deliberate 360: slide, then tap DRIFT again (release + press) with
-## full lock. Returns rotation, speed kept and how cleanly it came out.
-func _spin(id: String, kmh: float, exit_steer: float) -> Dictionary:
+## The 360, pushed (2026-12-08: no double-tap): slide, then hold full lock
+## with DRIFT – at the drift's widest angle it rotates on. Centring the
+## wheel as the nose comes round (`exit_at` of the turn) ends it; released
+## early it stops where it is. Returns rotation, speed kept, exit.
+func _spin(id: String, kmh: float, exit_steer: float, exit_at := 0.7) -> Dictionary:
 	var car: Car = await _car(id, kmh)
 	for i in 15:
 		_ctl(car, 0.6, 0.0, 1.0, true)
 		await get_tree().physics_frame
-	for i in 20:
-		_ctl(car, 0.8, 0.0, 1.0, true)
-		await get_tree().physics_frame
 	var v0 := car.speed
-	# Double-tap DRIFT: release, tap, release, press.
-	for seq in [[false, 8], [true, 5], [false, 6]]:
-		for i in seq[1]:
-			_ctl(car, 0.8, 0.0, 1.0, seq[0])
-			await get_tree().physics_frame
 	var turned := 0.0
 	var last := -car.global_basis.z
-	var started := car.spin_active
+	var started := false
 	var done_t := -1.0
 	var min_speed := car.speed
 	var upright := 1.0
 	var dir0 := car.linear_velocity.normalized()
-	for i in 150:
-		# Hold the lock, then centre the wheel as the nose comes round (the
-		# timing that makes it clean).
-		var st := 1.0 if car.spin_progress < 0.7 and (car.spin_active or i < 3) else exit_steer
-		_ctl(car, 0.8 if car.spin_active else 0.9, 0.0, st, i < 3)
+	var released_at := -1.0
+	var released_t := -1.0
+	var travel_rel := Vector3.ZERO
+	var stunts := []
+	var cb := func(k, c): stunts.append([k, c])
+	car.stunt.connect(cb)
+	for i in 240:
+		# Push (full lock + DRIFT) until the turn reaches exit_at, then let go.
+		var pushing := not started or (car.spin_active and car.spin_progress < exit_at)
+		var st := 1.0 if pushing else exit_steer
+		_ctl(car, 0.8, 0.0, st, pushing)
 		await get_tree().physics_frame
 		started = started or car.spin_active
+		if started and not pushing and released_at < 0.0:
+			released_at = exit_at * 360.0
+			released_t = i / 60.0
+			travel_rel = car.linear_velocity.normalized()
 		var f := -car.global_basis.z
 		f.y = 0.0
 		turned += last.signed_angle_to(f, Vector3.UP)
@@ -226,7 +230,10 @@ func _spin(id: String, kmh: float, exit_steer: float) -> Dictionary:
 			break
 	var travel_dev := rad_to_deg(dir0.angle_to(car.linear_velocity.normalized()))
 	var out := {"started": started, "turned": rad_to_deg(absf(turned)), "kept": car.speed / maxf(v0, 0.1), "min": min_speed / maxf(v0, 0.1),
-		"slip": absf(rad_to_deg(car.drift_angle)), "upright": upright, "t": done_t, "clean": car.last_spin_clean, "travel": travel_dev}
+		"slip": absf(rad_to_deg(car.drift_angle)), "upright": upright, "t": done_t, "clean": car.last_spin_clean, "travel": travel_dev,
+		"drifting": car.drift_mode, "stunts": stunts, "released": released_at,
+		"facing": rad_to_deg(travel_rel.angle_to(-car.global_basis.z)) if travel_rel != Vector3.ZERO else 0.0,
+		"stop_after": done_t - released_t if released_t >= 0.0 and done_t >= 0.0 else -1.0}
 	await _done(car)
 	return out
 
@@ -236,12 +243,31 @@ func test_deliberate_360(t) -> void:
 		var r: Dictionary = await _spin(id, 80.0, 0.0)
 		t.note("%-8s 360 at 80 km/h: started %s, turned %3.0f° in %.2f s, speed kept %3.0f%% (min %3.0f%%), exit slip %2.0f°, clean %s, upright %.2f" % [
 			id, r["started"], r["turned"], r["t"], r["kept"] * 100.0, r["min"] * 100.0, r["slip"], r["clean"], r["upright"]])
-		t.check(r["started"], "%s: double-tap DRIFT at full lock starts the 360" % id)
-		t.check(r["turned"] > 300.0 and r["turned"] < 470.0, "%s: one full rotation (%.0f° from the tap; the slide already had ~40° on)" % [id, r["turned"]])
-		t.check(r["min"] > 0.35, "%s: keeps moving through it (min %.0f%% of entry speed)" % [id, r["min"] * 100.0])
-		t.check(r["slip"] < 20.0, "%s: comes out pointing where it's going (%.0f° slip)" % [id, r["slip"]])
+		t.check(r["started"], "%s: holding full lock + DRIFT at the drift's limit rotates it on" % id)
+		t.check(r["turned"] > 300.0 and r["turned"] < 470.0, "%s: one full rotation (%.0f°)" % [id, r["turned"]])
+		t.check(r["min"] > 0.3, "%s: keeps moving through it (min %.0f%% of entry speed)" % [id, r["min"] * 100.0])
+		t.check(r["slip"] < 25.0, "%s: comes out pointing where it's going (%.0f° slip)" % [id, r["slip"]])
 		t.check(r["upright"] > 0.85, "%s: stays on its wheels" % id)
 		t.check(r["clean"], "%s: a centred wheel at the end scores a clean exit" % id)
+
+
+## Controllable: let go part-way and it stops there. Early (under ~110°) it
+## settles back into the drift; at half-way it's a slide-round U-turn – the
+## car ends up facing back the way it came.
+func test_pushed_spin_is_controllable(t) -> void:
+	for id in ["marlin", "vanta", "mammoth"]:
+		var early: Dictionary = await _spin(id, 75.0, 0.25, 0.2)
+		t.note("%-8s released at %3.0f° to the travel: spin over %.2f s later, drifting %s" % [id, early["released"], early["stop_after"], early["drifting"]])
+		t.check(early["started"] and early["stop_after"] >= 0.0 and early["stop_after"] < 0.1, "%s: let go early, it stops rotating at once (%.2f s)" % [id, early["stop_after"]])
+		t.check(early["drifting"], "%s: ...and carries on as a drift" % id)
+		var half: Dictionary = await _spin(id, 60.0, 0.0, 0.5)
+		var ut := false
+		for s2 in half["stunts"]:
+			ut = ut or s2[0] == "uturn"
+		t.note("%-8s released half-way: facing %3.0f° from the travel at release, U-turn %s" % [id, half["facing"], ut])
+		t.check(ut, "%s: a half-way release is a U-turn" % id)
+		t.check(half["facing"] > 130.0, "%s: ends up facing back the way it was going (%.0f°)" % [id, half["facing"]])
+		t.check(half["upright"] > 0.85, "%s: stays on its wheels" % id)
 
 
 ## Normal driving never triggers the spin: a held drift with steering

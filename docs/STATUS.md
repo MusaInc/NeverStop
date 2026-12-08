@@ -1,3 +1,16 @@
+# Status: 2026-12-08 (feel pass, branch `pursuit-pass`)
+
+Owner feedback on 2.2.0: still too easy, police don't hit, player car too strong, AI cars catch fire too easily, night too dark, wants rollovers, cars see-through when hit, front kit floats on a crushed nose, 360 should be part of the drift (no double-tap).
+
+- **Police**: every unit within 60 m behind attacks (aggressor/heavy always); attackers at once by heat `ATTACKERS = [4, 5, 6, 8]` (was 1–3), breather between attacks `TAIL_REST` 1.5–0.3 s, waiting units follow at 8 m (was 18 m); PIT lines up within a looser window and falls back to a plain quarter ram after 1.4 s; strike speed +10 m/s. `combat` now also counts physical touches (`touches`, `fast_touches` above 54 km/h, `touch_t`).
+- **Power** (`CarCatalog`): player engine ×0.88, top speed ×0.95; police engine ×1.15, top ×1.06; civilians engine 4.2 → 5.0, top 40 → 42.
+- **Damage / fire**: AI damage multiplier police 2.2 → 1.35, civilians 1.6 → 1.15; AI engine fire only below 12 % health (player 20 %).
+- **Night**: deep-night ambient 0.24 → 0.36, moon key 0.34 → 0.5, night exposure 1.3 → 1.4; player headlight 15 → 19, range 65 → 85 m. Sky, lamps and grade unchanged (before/after: `screenshots/night_new_sheet.png`).
+- **Rollovers** (player): a side hit whose closing speed × mass ratio (other/own, 0.7–1.6) > 21 m/s rolls the car away from the blow (`Car._start_roll`, "ROLLOVER!"); roll damping and air levelling are off while it tumbles; on its roof/side it grinds (13 m/s²) instead of sliding like ice; once settled it rights itself in place (`_righting`, ~0.6 s). The game's teleport recovery now waits 6 s upside down (was 2 s). Game test 2h.
+- **Hollow cars**: car paint / surface shaders and the shared StandardMaterials are two-sided; back faces are dark bare metal, so a dent or a missing panel shows the inside of the shell, not a hole.
+- **Kit on a crushed body**: rams, plates and spikes follow the panel behind them (`CarVisual._shove_mods`: same falloff and 0.28 m limit as the body, from the piece's nearest point). `tools/lineup.sh "marlin+ram2!front"` renders a crushed nose.
+- **Pushed spin replaces the double-tap 360** (`Car._drift_state` / `_drift_control`): in a drift, full lock with DRIFT held (or full throttle) at the drift's widest angle for 0.3 s and it rotates on, rate set by how far the stick is pushed (40–100 % of 8.5 rad/s, ×0.85 without DRIFT). Ease off below ~35 % lock and it stops there: under 110° back into the drift, 110–250° a slide U-turn (heading held while the tyres scrub the old travel, "SLIDE U-TURN" +250), past 250° it completes the 360 (clean = centred wheel). Tests: `test_handling` 360 (all 10 cars clean, 91–103 % speed kept) + `test_pushed_spin_is_controllable`.
+
 # Status: 2026-12-07 (police AI pass, branch `pursuit-pass`)
 
 - **Harder, smarter police** (owner: "do a pass on the police harder and smarter ai").

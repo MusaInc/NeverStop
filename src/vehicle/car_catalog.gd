@@ -251,6 +251,9 @@ static func spec(id: String, upgrades := {}, mods := {}) -> Dictionary:
 	s.merge(CARS.get(id, CARS["kestrel"]), true)
 	s["id"] = id
 	_fit_body(s)
+	# Balance 2026-12-08: the player's cars ran away from everything.
+	s["engine"] *= PLAYER_POWER
+	s["top_speed"] *= PLAYER_TOP
 	var caps := upgrade_caps(id)
 	var e := mini(int(upgrades.get("engine", 0)), caps["engine"])
 	s["engine"] *= 1.0 + UPGRADES["engine"]["per_level"] * e
@@ -281,9 +284,18 @@ static func upgrade_price(id: String, key: String, level: int) -> int:
 	return int(round(float(prices[mini(level, prices.size() - 1)]) * mult / 50.0) * 50)
 
 
+## Balance knobs (2026-12-08): player a bit weaker, police/civilians stronger.
+const PLAYER_POWER := 0.88
+const PLAYER_TOP := 0.95
+const POLICE_POWER := 1.15
+const POLICE_TOP := 1.06
+
+
 static func police_spec(kind: String) -> Dictionary:
 	var s := BASE.duplicate()
 	s.merge(POLICE[kind], true)
+	s["engine"] *= POLICE_POWER
+	s["top_speed"] *= POLICE_TOP
 	s["id"] = "police_" + kind
 	_fit_body(s)
 	s["paint"] = (POLICE[kind]["livery"] as Array)[0]
@@ -297,8 +309,8 @@ static func civ_spec(body: String, rng: RandomNumberGenerator) -> Dictionary:
 	s["id"] = body
 	s["body"] = body
 	s["wheel"] = "steel"
-	s["engine"] = 4.2
-	s["top_speed"] = 40.0
+	s["engine"] = 5.0
+	s["top_speed"] = 42.0
 	s["durability"] = 1.0
 	_fit_body(s)
 	var paints: Array = CIVILIANS[body].get("paints", CIV_COLORS)

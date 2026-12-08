@@ -354,7 +354,7 @@ func _apply(dt: float, instant: bool) -> void:
 		sun.light_color = Color(0.64, 0.74, 1.0)
 		var moon_vis := 1.0 - smoothstep(-12.0, -3.0, el)
 		# (Brighter again 2026-11-26 – "still too dark outside": 0.34.)
-		sun.light_energy = 0.34 * moon_vis
+		sun.light_energy = 0.5 * moon_vis
 		sky_mat.set_shader_parameter("sun_glow", 0.28 * moon_vis)
 		sky_mat.set_shader_parameter("disc_size", 0.999984)
 		sky_mat.set_shader_parameter("disc_k", 2.4 * moon_vis)
@@ -428,7 +428,10 @@ func _apply(dt: float, instant: bool) -> void:
 	# the moon. Civil twilight (-6..2°) carries the transition.
 	# (2026-11-26 later: 0.13 at deep night was too dark – 0.21: you can see
 	# the street between lamps, the sky still reads night.)
-	env.ambient_light_energy = _rampf(el, [[-15.0, 0.24], [-8.0, 0.26], [-3.0, 0.31], [2.0, 0.46], [20.0, 0.52]]) \
+	# (2026-12-08 owner: still "too dark to see properly" – deep night fill
+	# 0.24 → 0.36, moon key and exposure up a little; the sky, lamps and
+	# colour grade are unchanged, so it still reads as night, just a clear one.)
+	env.ambient_light_energy = _rampf(el, [[-15.0, 0.36], [-8.0, 0.37], [-3.0, 0.39], [2.0, 0.47], [20.0, 0.52]]) \
 		* (1.0 + 0.14 * overcast + 0.06 * hz * day_light) + fl * 2.0
 	var direct_daylight := day_light * (1.0 - overcast)
 	env.ambient_light_energy *= 1.0 + 0.08 * direct_daylight
@@ -444,7 +447,7 @@ func _apply(dt: float, instant: bool) -> void:
 		_interior_poll = 0.10
 		_interior_target = 0.0   # (NEVER STOP has no walk-in interiors)
 	_interior_mix = lerpf(_interior_mix, _interior_target, 1.0 if instant else 1.0 - exp(-dt * 3.8))
-	var street_exposure := lerpf(1.02, 1.3, night) * lerpf(1.0, 1.08, overcast) * (1.0 + 0.03 * hz * day_light)
+	var street_exposure := lerpf(1.02, 1.4, night) * lerpf(1.0, 1.08, overcast) * (1.0 + 0.03 * hz * day_light)
 	env.tonemap_exposure = street_exposure
 	var alt := clampf((cam.global_position.y - 40.0) / 200.0, 0.0, 1.0) if cam else 0.0
 	var hk := lerpf(1.0, 0.58, hz)

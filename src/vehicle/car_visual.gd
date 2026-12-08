@@ -123,6 +123,8 @@ static func shared_mat(name: String) -> Material:
 		g.shader = GLASS_SHADER if name == "glass" else preload("res://src/vehicle/car_glass_clear.gdshader")
 		_mat_cache[name] = g
 		return g
+	# Two-sided: a dented or open shell shows its inside, not a hole.
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
 	match name:
 		"trim", "liner", "grille":
 			m.albedo_color = Color(0.035, 0.035, 0.04) if name != "liner" else Color(0.015, 0.015, 0.015)
@@ -815,7 +817,7 @@ func enable_headlights(_shadows := false) -> void:
 	var main := SpotLight3D.new()
 	main.name = "Headlight"
 	main.light_color = Color(0.95, 0.96, 1.0)
-	main.spot_range = 65.0
+	main.spot_range = 85.0
 	main.spot_angle = 38.0
 	main.spot_angle_attenuation = 1.05
 	main.spot_attenuation = 1.0
@@ -950,7 +952,7 @@ func _process(dt: float) -> void:
 	if not head_lights.is_empty():
 		var on := night_lights > 0.05
 		head_lights[0].visible = on and _heads_ok > 0.0
-		head_lights[0].light_energy = 15.0 * night_lights * (1.0 if _heads_ok > 0.99 else 0.55)
+		head_lights[0].light_energy = 19.0 * night_lights * (1.0 if _heads_ok > 0.99 else 0.55)
 		if head_lights.size() > 1:
 			head_lights[1].visible = on
 			head_lights[1].light_energy = 3.0 * night_lights
@@ -1206,17 +1208,31 @@ func _dent_apply(res: Dictionary) -> void:
 
 
 func _shove_mods(c: Vector3, d: Vector3, amount: float, radius: float) -> void:
-	# Bolt-on plates and ram bars crumple too (a little shove inwards).
-	if _mods:
-		for ch in _mods.get_children():
-			var n3 := ch as Node3D
-			if n3 == null:
-				continue
-			var centre := n3.position
-			if n3 is MeshInstance3D and (n3 as MeshInstance3D).mesh:
-				centre = n3.transform * (n3 as MeshInstance3D).mesh.get_aabb().get_center()
-			if n3 and n3.visible and centre.distance_to(c) < radius + 0.8:
-				n3.position += d * minf(amount * 0.22, 0.08)
+	# Bolt-on plates, ram bars and spikes are bolted to the panel behind
+	# them: they go in as far as that panel does (same falloff and 0.28 m
+	# limit as the body), or a crushed nose left the bar floating in front
+	# of it (owner 2026-12-08). Falloff from the piece's nearest point to
+	# the hit, not its centre (a push bar spans the whole nose).
+	if _mods == null:
+		return
+	var r2 := radius * radius
+	for ch in _mods.get_children():
+		var n3 := ch as Node3D
+		if n3 == null or not n3.visible:
+			continue
+		if not n3.has_meta("rest_pos"):
+			n3.set_meta("rest_pos", n3.position)
+		var near := n3.position
+		if n3 is MeshInstance3D and (n3 as MeshInstance3D).mesh:
+			var ab := n3.transform * (n3 as MeshInstance3D).mesh.get_aabb()
+			near = Vector3(clampf(c.x, ab.position.x, ab.end.x), clampf(c.y, ab.position.y, ab.end.y), clampf(c.z, ab.position.z, ab.end.z))
+		var dd := near.distance_squared_to(c)
+		if dd >= r2:
+			continue
+		var f := 1.0 - dd / r2
+		var rest: Vector3 = n3.get_meta("rest_pos")
+		var off := n3.position + d * amount * f * f - rest
+		n3.position = rest + off.limit_length(0.28)
 
 
 ## Fast localized normal recomputation for dented vertices so crumpled metal

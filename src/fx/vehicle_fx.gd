@@ -389,7 +389,7 @@ func _car_fx(c: Car, dt: float) -> void:
 		var g2 := 0.5 - dark * 0.7
 		smoke.emit(hood, Vector3(_rng.randf_range(-0.3, 0.3), _rng.randf_range(1.0, 2.0), _rng.randf_range(-0.3, 0.3)) - c.linear_velocity * 0.25,
 			_rng.randf_range(1.0, 1.8), 0.35, 1.6 + dark * 1.2, Color(g2, g2, g2 * 1.03, 0.2 + dark * 0.6))
-	if c.health < 0.2 and _rng.randf() < dt * 30.0:
+	if c.health < (0.2 if c.role == "player" else 0.12) and _rng.randf() < dt * 30.0:
 		fire.emit(hood + Vector3(_rng.randf_range(-0.3, 0.3), 0, _rng.randf_range(-0.3, 0.3)), Vector3(0, _rng.randf_range(1.5, 3.0), 0),
 			_rng.randf_range(0.3, 0.6), 0.5, 0.15, Color(1.0, _rng.randf_range(0.35, 0.6), 0.1, 1.0))
 	# A boiling or leaking radiator: white steam off the bonnet (not the

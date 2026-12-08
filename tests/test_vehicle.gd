@@ -168,8 +168,14 @@ func test_stuck_and_upside_down_are_detected(t) -> void:
 	var car := bench.spawn_car("marlin")
 	await DriveBench.frames(get_tree(), 20)
 	car.place(Transform3D(Basis(Vector3.FORWARD, PI), Vector3(0, 1.5, 0)))
-	await DriveBench.frames(get_tree(), 120)
-	t.check(car.upside_time > 0.5, "upside-down timer runs (%.2f)" % car.upside_time)
+	# (The player's car rights itself once it settles – 2026-12-08 – so
+	# take the longest the timer ran, and check it did come back over.)
+	var peak := 0.0
+	for i in 240:
+		await get_tree().physics_frame
+		peak = maxf(peak, car.upside_time)
+	t.check(peak > 0.5, "upside-down timer runs (%.2f)" % peak)
+	t.check(car.global_basis.y.y > 0.9, "and the car rights itself where it lies (up %.2f)" % car.global_basis.y.y)
 
 
 ## Kerbs (0.15 m) and low ledges (0.4 m) are driven over, head-on or at an

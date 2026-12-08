@@ -4,6 +4,7 @@ extends Node
 ##   tools/lineup.sh [ids] [angles]   (run via the main scene: --lineup=<ids> --lineup-out=<dir>)
 ## An id can carry Workshop mods and missing panels:
 ##   kestrel+ram2+plating3+spikes1+mines2~bumper_f~door_l
+## and a crushed side with "!" (dents, as a crash would): marlin+ram2!front
 
 var game: Node
 var ids: Array = []
@@ -16,6 +17,7 @@ func _ready() -> void:
 
 
 func _spec(full: String) -> Dictionary:
+	full = full.split("!")[0]
 	var id := full.split("~")[0].split("+")[0]
 	var mods := {}
 	for m in full.split("~")[0].split("+").slice(1):
@@ -57,8 +59,28 @@ func _run() -> void:
 			car.wheel_comp_visual[w] = 0.08
 		car.global_transform = Transform3D(Basis(Vector3.UP, PI * 0.5), Vector3(x0 - i * 16.0, CityLayout.BRIDGE_DECK, CityLayout.BRIDGE_Z + 6.0))
 		cars.append(car)
-		for part in id.split("~").slice(1):
+		for part in id.split("!")[0].split("~").slice(1):
 			v.detach(part, car.global_position, Vector3.ZERO)
+		for side in id.split("!").slice(1):
+			var sz0: Vector3 = car.spec["size"]
+			var f0 := -car.global_basis.z
+			var r0 := car.global_basis.x
+			var at: Vector3 = car.global_position + Vector3.UP * 0.55
+			var dir := -f0
+			match side:
+				"front":
+					at += f0 * sz0.z * 0.5
+				"rear":
+					at -= f0 * sz0.z * 0.5
+					dir = f0
+				"left":
+					at -= r0 * sz0.x * 0.5
+					dir = r0
+				"right":
+					at += r0 * sz0.x * 0.5
+					dir = -r0
+			for k in 4:
+				v.dent(at + r0 * (k - 1.5) * 0.35, dir, 0.4, 1.1)
 	if game.player:
 		game.player.global_position = Vector3(x0 + 60, CityLayout.BRIDGE_DECK + 0.5, CityLayout.BRIDGE_Z + 5)
 		game.player.freeze = true

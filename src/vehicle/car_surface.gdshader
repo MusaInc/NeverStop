@@ -3,7 +3,7 @@ shader_type spatial;
 // (colour, roughness, metal, clear coat) over a shared tileable detail
 // family on UV (1 UV unit = 1 m, real Blender unwrap) and the model's own
 // Blender bake on UV2 (R ambient occlusion, G convex edges, B cavity).
-render_mode blend_mix, cull_back, diffuse_burley;
+render_mode blend_mix, cull_disabled, diffuse_burley;
 
 uniform vec3 albedo : source_color = vec3(0.5);
 uniform float roughness = 0.5;
@@ -59,4 +59,16 @@ void fragment() {
 	AO = ao;
 	AO_LIGHT_AFFECT = 0.45;
 	EMISSION = emission_color * emission_energy;
+	// Inside of the shell (a dent pushed in, a panel gone, the camera in a
+	// crush): dark bare metal instead of nothing (cars read hollow, owner
+	// 2026-12-08). Godot flips NORMAL for back faces with cull_disabled.
+	if (!FRONT_FACING) {
+		ALBEDO = vec3(0.035, 0.036, 0.04);
+		METALLIC = 0.2;
+		ROUGHNESS = 0.85;
+		SPECULAR = 0.2;
+		EMISSION = vec3(0.0);
+		CLEARCOAT = 0.0;
+		NORMAL_MAP_DEPTH = 0.0;
+	}
 }
