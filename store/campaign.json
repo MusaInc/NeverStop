@@ -1,0 +1,62 @@
+{
+ "note": "Picks for tools/store_campaign.py. raw = file under store/screenshots/raw/<device>/ (a string = the same 4:3 iPad render, cropped for iPhone). focus = crop centre (fractions). side = where the type sits.",
+ "shots": [
+  {
+   "headline": "NEVER STOP",
+   "hero": true,
+   "sub": "Outrun the whole city's police",
+   "raw": "hero_120.png",
+   "focus": [
+    0.5,
+    0.5
+   ],
+   "side": "left"
+  },
+  {
+   "headline": "OUTRUN THE LAW",
+   "raw": {
+    "iphone69": "chase_140.png",
+    "ipad13": "chase_140.png"
+   },
+   "band": true
+  },
+  {
+   "headline": "BUILT TO SURVIVE",
+   "raw": {
+    "iphone69": "kit_100.png",
+    "ipad13": "kit_100.png"
+   },
+   "band": true
+  },
+  {
+   "headline": "TOTAL CHAOS",
+   "raw": "chaos_140.png",
+   "side": "left"
+  },
+  {
+   "headline": "YOUR CAR. YOUR RULES.",
+   "raw": {
+    "iphone69": "garage_100.png",
+    "ipad13": "garage_100.png"
+   },
+   "band": true
+  },
+  {
+   "headline": "NOWHERE IS SAFE",
+   "triptych": [
+    "coast_140.png",
+    "rain_140.png",
+    "roofs_130.png"
+   ],
+   "side": "bottom"
+  },
+  {
+   "headline": "HOW LONG CAN YOU LAST?",
+   "raw": {
+    "iphone69": "heat_200.png",
+    "ipad13": "heat_200.png"
+   },
+   "band": true
+  }
+ ]
+}

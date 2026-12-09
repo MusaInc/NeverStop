@@ -1671,7 +1671,7 @@ func _build_settings() -> void:
 	_toggle(gx, "Vibration", Settings.haptics, func(on): Settings.haptics = on)
 	_toggle(gx, "Reduce motion", Settings.reduce_motion, func(on): Settings.reduce_motion = on; game.camera.reduce_motion = on)
 	_toggle(gx, "High-contrast HUD", Settings.high_contrast_hud, func(on): Settings.high_contrast_hud = on)
-	_toggle(gx, "Show performance", Settings.show_perf, func(on): Settings.show_perf = on; game.hud.perf = on)
+	_toggle(gx, "Show frame rate", Settings.show_perf, func(on): Settings.show_perf = on; game.hud.perf = on)
 	b.add_child(_section("Profile"))
 	var gp := _settings_grid(b)
 	gp.add_child(_setting_name("Tutorial"))

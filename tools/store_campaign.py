@@ -65,15 +65,32 @@ def slash(draw, x, y, h, w):
     draw.polygon([(x + lean, y), (x + lean + w, y), (x + w, y + h), (x, y + h)], fill=RED)
 
 
+def load_raw(dev, ref):
+    """A dict names a per-device render; a string is the 4:3 iPad render
+    (clean scenes), cropped for the iPhone."""
+    f = ref[dev] if isinstance(ref, dict) else ref
+    d = dev if isinstance(ref, dict) else "ipad13"
+    return Image.open(os.path.join(ROOT, "store/screenshots/raw", d, f)).convert("RGB")
+
+
 def compose(dev, shot, n):
     W, H = SIZES[dev]
-    raw = os.path.join(ROOT, "store/screenshots/raw", dev, shot["raw"][dev] if isinstance(shot["raw"], dict) else shot["raw"])
-    frame = cover(Image.open(raw).convert("RGB"), W, H, tuple(shot.get("focus", [0.5, 0.5])))
+    if shot.get("triptych"):
+        frames = [load_raw(dev, r) for r in shot["triptych"]]
+        gap = round(W * 0.006)
+        pw = (W - 2 * gap) // 3
+        frame = Image.new("RGB", (W, H), (5, 6, 7))
+        for i, im in enumerate(frames):
+            frame.paste(cover(im, pw, H), (i * (pw + gap), 0))
+    else:
+        frame = cover(load_raw(dev, shot["raw"]), W, H, tuple(shot.get("focus", [0.5, 0.5])))
     slug = re.sub(r"[^a-z0-9]+", "_", shot["headline"].lower()).strip("_")
     name = f"{n:02d}_{slug}.png"
     clean_dir = os.path.join(ROOT, "store/screenshots/clean", dev)
     os.makedirs(clean_dir, exist_ok=True)
     frame.save(os.path.join(clean_dir, name), optimize=True)
+    if shot.get("band"):
+        return band(dev, shot, frame, name)
 
     side = shot.get("side", "left")
     unit = H if dev == "iphone69" else H * 0.72      # type scale per device
@@ -116,6 +133,42 @@ def compose(dev, shot, n):
     os.makedirs(out, exist_ok=True)
     art.save(os.path.join(out, name), optimize=True)
     print(dev, name)
+
+
+def band(dev, shot, frame, name):
+    """HUD shots: the frame inset whole (HUD uncovered), the headline in a
+    band above it, over a blurred, darkened copy of the same frame."""
+    W, H = SIZES[dev]
+    unit = H if dev == "iphone69" else H * 0.72
+    bg = frame.resize((W // 8, H // 8)).filter(ImageFilter.GaussianBlur(6)).resize((W, H), Image.BICUBIC)
+    art = Image.blend(bg, Image.new("RGB", (W, H), (5, 6, 7)), 0.72)
+    top = round(H * (0.205 if dev == "iphone69" else 0.17))
+    pad = round(H * 0.035)
+    ih = H - top - pad
+    iw = round(ih * W / H)
+    inset = frame.resize((iw, ih), Image.LANCZOS)
+    x0 = (W - iw) // 2
+    # Hairline steel edge round the frame.
+    d = ImageDraw.Draw(art)
+    d.rectangle((x0 - 2, top - 2, x0 + iw + 1, top + ih + 1), outline=(42, 46, 52), width=2)
+    art.paste(inset, (x0, top))
+    size = round(unit * 0.088)
+    f = font(size)
+    tw = f.getlength(shot["headline"])
+    bar_w = round(size * 0.16)
+    total = bar_w + round(size * 0.42) + tw
+    tx0 = round((W - total) / 2)
+    ty = round((top - size * 1.1) / 2)
+    slash(d, tx0, ty + round(size * 0.14), round(size * 0.92), bar_w)
+    d.text((tx0 + bar_w + round(size * 0.42), ty), shot["headline"], font=f, fill=WHITE)
+    logo = Image.open(os.path.join(ROOT, "assets/brand/ns_logo.png")).convert("RGBA")
+    mw = round(W * (0.06 if dev == "iphone69" else 0.075))
+    mk = logo.resize((mw, round(logo.height * mw / logo.width)), Image.LANCZOS)
+    art.paste(mk, (W - x0 - mw, round((top - mk.height) / 2)), mk)
+    out = os.path.join(ROOT, "store/screenshots", dev)
+    os.makedirs(out, exist_ok=True)
+    art.save(os.path.join(out, name), optimize=True)
+    print(dev, name, "(band)")
 
 
 def wrap(text, f, maxw):

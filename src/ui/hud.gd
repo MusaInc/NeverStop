@@ -58,6 +58,8 @@ var _safe := Rect2()
 var perf := false
 var _perf_t := 0.0
 var _perf_text := ""
+## Developer counters (draws, police) only in debug builds or with --perf.
+var _perf_dev := OS.is_debug_build() or "--perf" in OS.get_cmdline_user_args()
 
 
 func _ready() -> void:
@@ -336,10 +338,14 @@ func _process(dt: float) -> void:
 		_perf_t -= dt
 		if _perf_t <= 0.0:
 			_perf_t = 0.5
-			_perf_text = "%d fps  %.1f ms  draws %d  cops %d/%d  " % [Engine.get_frames_per_second(),
-				Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0,
-				Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
-				director.physical_count() if director else 0, director.alive_count() if director else 0]
+			if not _perf_dev:
+				# Players (Settings > Show frame rate) see the frame rate only.
+				_perf_text = "%d FPS  " % Engine.get_frames_per_second()
+			else:
+				_perf_text = "%d fps  %.1f ms  draws %d  cops %d/%d  " % [Engine.get_frames_per_second(),
+					Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0,
+					Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
+					director.physical_count() if director else 0, director.alive_count() if director else 0]
 	queue_redraw()
 
 
