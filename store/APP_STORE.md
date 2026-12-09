@@ -20,7 +20,7 @@ submits. Items marked **OWNER** need your decision or your attestation.
 | Copyright | 2026 Musa Studios |
 | Support URL | https://musastudios.co.uk/support (live, 200) |
 | Marketing URL | https://musastudios.co.uk/portfolio/ |
-| Privacy policy URL | https://musastudios.co.uk/privacy/neverstop. **Not live yet**: it currently redirects to the workspace login. The page is `store/privacy-neverstop.html`; publishing it is `tools/publish_privacy.sh` (**OWNER** approval) |
+| Privacy policy URL | https://musastudios.co.uk/privacy/neverstop (live since 2026-12-09, owner-approved; source `store/privacy-neverstop.html`, republish with `tools/publish_privacy.sh`) |
 | Devices | iPhone and iPad (universal), landscape, iOS 15+ |
 
 ## Promotional text (134/170, changeable without review)
