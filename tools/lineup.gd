@@ -4,7 +4,8 @@ extends Node
 ##   tools/lineup.sh [ids] [angles]   (run via the main scene: --lineup=<ids> --lineup-out=<dir>)
 ## An id can carry Workshop mods and missing panels:
 ##   kestrel+ram2+plating3+spikes1+mines2~bumper_f~door_l
-## and a crushed side with "!" (dents, as a crash would): marlin+ram2!front
+## and a crushed side with "!" (dents, as a crash would): marlin+ram2!front;
+## "!front*" also wears that side's kit through (it hangs off its bolts)
 
 var game: Node
 var ids: Array = []
@@ -61,7 +62,14 @@ func _run() -> void:
 		cars.append(car)
 		for part in id.split("!")[0].split("~").slice(1):
 			v.detach(part, car.global_position, Vector3.ZERO)
-		for side in id.split("!").slice(1):
+		for side_spec in id.split("!").slice(1):
+			# "left*": crushed AND worn – the kit on that side hangs off its
+			# bolts (KitDamage), as after a long fight.
+			var side := String(side_spec).trim_suffix("*")
+			if String(side_spec).ends_with("*"):
+				car.dmg[side] = 0.95
+				if car.parts.has(Car.SIDE_PLATE[side]):
+					car.parts[Car.SIDE_PLATE[side]] = 0.12
 			var sz0: Vector3 = car.spec["size"]
 			var f0 := -car.global_basis.z
 			var r0 := car.global_basis.x
@@ -80,6 +88,7 @@ func _run() -> void:
 					at += r0 * sz0.x * 0.5
 					dir = -r0
 			for k in 4:
+				v._dent_cooldown = 0.0
 				v.dent(at + r0 * (k - 1.5) * 0.35, dir, 0.4, 1.1)
 	if game.player:
 		game.player.global_position = Vector3(x0 + 60, CityLayout.BRIDGE_DECK + 0.5, CityLayout.BRIDGE_Z + 5)

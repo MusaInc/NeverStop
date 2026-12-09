@@ -267,19 +267,40 @@ static func register_all(vis: CarVisual) -> void:
 		var end := 1.0 if (sd + name.hash()) % 2 == 0 else -1.0
 		var bolt := bc + along * half * end
 		bolt.y = box.end.y
-		var top_mid := Vector3(bc.x, box.end.y, bc.z)
-		var bottom := Vector3(bc.x, box.position.y, bc.z)
-		var free_end := bc + along * half * -end
-		free_end.y = box.end.y
-		var sag_sign := 1.0 if _rot(bottom, top_mid, along, 0.1).dot(o) > bottom.dot(o) else -1.0
-		var tw_sign := 1.0 if _rot(free_end, bolt, o, 0.1).y < free_end.y else -1.0
+		var depth := absf(box.size.dot(o))
 		var k: Array = [16.0, 10.0]                   # sag, twist at full slack (deg)
 		match name:
 			"ram", "dropper", "dropper_box":
 				k = [5.0, 8.0]
 			"cage":
 				k = [3.0, 3.0]
-		mi.set_meta("hang", {"axis": along, "pivot": top_mid, "sag": sag_sign * deg_to_rad(k[0]),
+		var pivot: Vector3
+		var sag_sign: float
+		var tw_sign: float
+		if depth > box.size.y * 1.2 and name.begins_with("plate"):
+			# Lying flat (a bonnet or boot-lid plate): it hinges on its inner
+			# edge and the outer edge lifts, as a panel whose front bolts
+			# sheared flaps up in the wind (swinging it "down" sank it into
+			# the bonnet).
+			pivot = bc - o * depth * 0.5
+			pivot.y = box.end.y
+			var outer := bc + o * depth * 0.5
+			sag_sign = 1.0 if _rot(outer, pivot, along, 0.1).y > outer.y else -1.0
+			bolt = bc - o * depth * 0.5 + along * half * end
+			bolt.y = box.end.y
+			var lift_end := bc + o * depth * 0.5 - along * half * end
+			tw_sign = 1.0 if _rot(lift_end, bolt, o, 0.1).y > lift_end.y else -1.0
+			k = [12.0, 6.0]
+		else:
+			# Standing (a nose, tail or side plate, a bar): it swings out from
+			# its top edge and drops at the end whose bolt let go.
+			pivot = Vector3(bc.x, box.end.y, bc.z)
+			var bottom := Vector3(bc.x, box.position.y, bc.z)
+			var free_end := bc + along * half * -end
+			free_end.y = box.end.y
+			sag_sign = 1.0 if _rot(bottom, pivot, along, 0.1).dot(o) > bottom.dot(o) else -1.0
+			tw_sign = 1.0 if _rot(free_end, bolt, o, 0.1).y < free_end.y else -1.0
+		mi.set_meta("hang", {"axis": along, "pivot": pivot, "sag": sag_sign * deg_to_rad(k[0]),
 			"tw_axis": o, "tw_pivot": bolt, "tw": tw_sign * deg_to_rad(k[1]),
 			"phase": float(abs(name.hash()) % 1000) * 0.01, "a": 0.0, "w": 0.0, "slack": 0.0})
 
