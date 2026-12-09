@@ -163,8 +163,8 @@ func _chase(dt: float) -> void:
 	if spd > 4.0:
 		var vd := vh / spd
 		# Reversing: look forward still, don't flip round.
-		if car.spin_active or car.spin_out_t > 0.0:
-			# A 360 / a spin-out: hold the direction of travel, the car turns
+		if car.spin_out_t > 0.0:
+			# A spin-out: hold the direction of travel, the car turns
 			# under the lens (following the nose round made you dizzy).
 			want = vd
 		elif vd.dot(fwd) > -0.2:

@@ -1471,7 +1471,6 @@ func _build_help() -> void:
 			["Steer", "slide left thumb", "A D / ← →", "stick"],
 			["Brake / reverse", "right: drag down" if stick else "BRAKE pedal", "S / ↓", "LT"],
 			["Drift", "right: drag sideways" if stick else "DRIFT", "Space", "A"],
-			["Spin / U-turn", "push the drift harder", "Space + steer", "A + stick"],
 			["Nitro", "right: drag up" if stick else "NOS", "Shift", "X"], ["Jump (kit)", "JUMP", "E", "B"],
 			["Drop (kit)", "SPIKES / MINE", "Q", "LB"], ["Recover", "automatic", "R", "Y"],
 			["Pause", "II", "Esc", "Start"]]:
@@ -1497,7 +1496,6 @@ func _build_help() -> void:
 			"You're only busted when you're boxed in and stopped. Keep moving.",
 			"Panels dent and fall off and the car gets slower. Drive through a green beacon to fix everything.",
 			"Near misses, drifts, air, flat-out runs and wrecked cops build your CHAIN multiplier.",
-			"Push a drift to the limit and it swings into a spin: let go early for a U-turn.",
 			"Contracts pay extra cash. Every point is career XP: rank up for cash bonuses.",
 			"Spend cash in the GARAGE on cars, upgrades and paint, and in the WORKSHOP on battle kit."]:
 		var hb2 := HBoxContainer.new()

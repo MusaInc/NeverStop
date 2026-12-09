@@ -346,7 +346,7 @@ func test_5_retry_is_instant_and_clean() -> void:
 	# player's drift / spin, half-done dents.
 	check(game.director.ambush.active.is_empty(), "no ambush carried into the new run")
 	check(game.director._tail.is_empty(), "tail attacker slots reset")
-	check(not game.player.drift_mode and not game.player.spin_active and game.player.spin_out_t <= 0.0, "player starts with no drift / spin state")
+	check(not game.player.drift_mode and game.player.spin_out_t <= 0.0, "player starts with no drift / spin state")
 	var pv := game.player.visual as CarVisual
 	check(pv == null or (pv._dent_task == -1 and pv._dent_pending.is_empty() and pv._detach_jobs.is_empty()), "no dent work pending on the fresh car")
 	await _frames(30)

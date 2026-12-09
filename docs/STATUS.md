@@ -1,4 +1,14 @@
-# Status: 2026-12-09 (police aim pass, branch `pursuit-pass`)
+# Status: 2026-12-09 (3.1.0 TestFlight feedback, branch `pursuit-pass`)
+
+Owner, after build 24: "vehicle attachments need to be wrapped to the vehicle when the vehicle is damaged, all accessories need to react to damage", "remove 360 spins", big rectangular holes in buildings "from the shops in WorldState, add the shops or cover it".
+
+- **Kit wrapped to the body** (`src/vehicle/kit_damage.gd`): every Workshop piece (ram bar / plough, the four armour plates, window cage, dropper) takes the same dent as the panel under it (same falloff, inward push, crease and 0.28 m limit as the body), so a crushed nose bends the ram with it (it used to slide in whole and float off a crumpled panel). Runs on a worker like the body dents: a hit costs 0.3–0.7 ms on the main thread, the swap-in 0.3–0.65 ms (it was 10–90 ms in GDScript on the main thread before it moved). Rest data is built off-thread once per kit mesh when a car is fitted.
+- **Kit reacts to wear**: a plate sags off its bolts as it wears (up to 16° out, 10° down at the loose corner) and comes off from wherever it hangs; the ram droops with front damage, the dropper with rear damage, the cage a little with any; all rattle on a damped spring driven by body pitch/roll, the road and every hit. Soot and scratches build on worn steel (`kit_wear.gdshader`, one shared overlay, wear per instance). Spiked hubs on a battered side run out of true and wobble. Headlamp glows, the headlight beam and the NOS flames move with the dents under them. A repair restores everything.
+- **360 removed** (`Car._drift_state` / `_drift_control`): no pushed spin, no slide U-turn, no "360" ring or score. Pushed as hard as the controls go (full lock + DRIFT + full throttle for 4 s at 80 km/h), every car holds its drift at about 56° and straightens up on release (`test_handling.test_pushed_drift_never_spins_round`). Controls help updated.
+- **Shop holes sealed** (`Premises.seal`): WorldState cuts 81 shop / warehouse / office units into ground floors for its business sim; NEVER STOP has no `ShopInterior` (4,200 lines on WorldState's economy), so they were empty holes cars could drive into. The units keep their data; their buildings get the solid ground floor, normal facade, `ShopfrontKit` 3D shopfronts and full collision back. Sealed after the district pass, so building heights are unchanged.
+- Tests: unit 64/64 (new `test_dent_async.test_kit_wraps_and_reacts`, all 10 cars). Not device-verified.
+
+## 2026-12-09 police aim pass
 
 Owner: "too easy, police AI not smart enough, poor aim".
 

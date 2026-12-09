@@ -199,6 +199,7 @@ func generate(p_seed := 1207) -> CityLayout:
 	apartments = Apartments.place(self)
 	premises = Premises.place(self)
 	_district_character()
+	premises.seal()
 	# Last: plazas and parks on both shores, clear of the City Loop.
 	var rail_lines: Array = []
 	for ln in rail.lines:
@@ -325,6 +326,7 @@ func generate_mainland(p_seed := 1207) -> CityLayout:
 	CityInfrastructure.public_spaces(self)
 	_place_plant()
 	premises = Premises.place(self)
+	premises.seal()
 	return self
 
 

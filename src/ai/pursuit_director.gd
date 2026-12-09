@@ -853,7 +853,7 @@ func _pit(u: PoliceUnit, d: float) -> void:
 ## player's rear quarter with a sideways shove spins them out.
 func _check_pits() -> void:
 	var pit_cd := 3.0 if heat <= 2 else 2.0
-	if player.spin_out_t > 0.0 or player.spin_active or time - _last_pit < pit_cd or player.speed < 7.0:
+	if player.spin_out_t > 0.0 or time - _last_pit < pit_cd or player.speed < 7.0:
 		return
 	var pf := _player_heading()
 	var side := Vector3(-pf.z, 0.0, pf.x)
@@ -908,7 +908,7 @@ func _box_update() -> void:
 			var dd := u.car.global_position.distance_to(pp)
 			if dd < 45.0:
 				near.append([dd, u])
-	_boxing = slow and near.size() >= 2 and player.spin_active == false
+	_boxing = slow and near.size() >= 2
 	if not _boxing:
 		return
 	near.sort_custom(func(a, b): return float(a[0]) < float(b[0]))

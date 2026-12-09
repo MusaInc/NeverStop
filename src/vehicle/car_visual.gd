@@ -769,10 +769,10 @@ func _make_flares() -> void:
 	var ok: Dictionary = car.lamps_ok if car else {}
 	for p in lamp_pos["head"]:
 		if ok.get("head_l" if p.x < 0.0 else "head_r", true):
-			lamps_list.append([p, Vector3.FORWARD, Color(1.0, 0.93, 0.8, 1.0), 1.15])
+			lamps_list.append([dented_point(p), Vector3.FORWARD, Color(1.0, 0.93, 0.8, 1.0), 1.15])
 	for p in lamp_pos["tail"]:
 		if ok.get("tail_l" if p.x < 0.0 else "tail_r", true):
-			lamps_list.append([p, Vector3.BACK, Color(1.0, 0.08, 0.05, 0.55), 0.7])
+			lamps_list.append([dented_point(p), Vector3.BACK, Color(1.0, 0.08, 0.05, 0.55), 0.7])
 	if lamps_list.is_empty():
 		return
 	for l in lamps_list:
@@ -897,6 +897,8 @@ func _process(dt: float) -> void:
 		_poll_dent()
 	if not _detach_jobs.is_empty():
 		_poll_detach()
+	if _kit_task != -1 or not _kit_pending.is_empty():
+		KitDamage.poll(self)
 	_tick_debris(dt, get_viewport().get_camera_3d())
 	for i in 4:
 		var p := wheels[i]
@@ -915,6 +917,8 @@ func _process(dt: float) -> void:
 		flares.rotation = Vector3(bp, 0.0, br)
 	if _mods:
 		_mods.rotation = Vector3(bp, 0.0, br)
+		if not _showroom:
+			KitDamage.react(self, dt)
 	_nitro_flames(dt, bp, br)
 	for f: Node3D in _frames:
 		if is_instance_valid(f):
@@ -1081,6 +1085,7 @@ func _poll_dent() -> void:
 
 
 func _finish_dent_task() -> void:
+	KitDamage.finish(self)
 	for job: Dictionary in _detach_jobs:
 		WorkerThreadPool.wait_for_task_completion(int(job["task"]))
 	_detach_jobs.clear()
@@ -1208,31 +1213,61 @@ func _dent_apply(res: Dictionary) -> void:
 
 
 func _shove_mods(c: Vector3, d: Vector3, amount: float, radius: float) -> void:
-	# Bolt-on plates, ram bars and spikes are bolted to the panel behind
-	# them: they go in as far as that panel does (same falloff and 0.28 m
-	# limit as the body), or a crushed nose left the bar floating in front
-	# of it (owner 2026-12-08). Falloff from the piece's nearest point to
-	# the hit, not its centre (a push bar spans the whole nose).
-	if _mods == null:
+	# Bolt-on kit is wrapped to the body (owner 2026-12-09): every piece's
+	# vertices take the same dent as the panel under them (KitDamage), so a
+	# crushed nose bends the ram bar and plating with it instead of sliding
+	# the whole piece in. Exhaust tips and lamp glows ride the dent too.
+	if body == null or body.mesh == null:
 		return
-	var r2 := radius * radius
-	for ch in _mods.get_children():
-		var n3 := ch as Node3D
-		if n3 == null or not n3.visible:
-			continue
-		if not n3.has_meta("rest_pos"):
-			n3.set_meta("rest_pos", n3.position)
-		var near := n3.position
-		if n3 is MeshInstance3D and (n3 as MeshInstance3D).mesh:
-			var ab := n3.transform * (n3 as MeshInstance3D).mesh.get_aabb()
-			near = Vector3(clampf(c.x, ab.position.x, ab.end.x), clampf(c.y, ab.position.y, ab.end.y), clampf(c.z, ab.position.z, ab.end.z))
-		var dd := near.distance_squared_to(c)
-		if dd >= r2:
-			continue
-		var f := 1.0 - dd / r2
-		var rest: Vector3 = n3.get_meta("rest_pos")
-		var off := n3.position + d * amount * f * f - rest
-		n3.position = rest + off.limit_length(0.28)
+	var aabb := body.mesh.get_aabb()
+	if _mods:
+		for ch in _mods.get_children():
+			var mi := ch as MeshInstance3D
+			if mi and mi.visible and mi.mesh:
+				KitDamage.bend(self, mi, c, d, amount, radius)
+	_follow_dent(c, d, amount, radius, aabb)
+
+
+## Points that ride on the body's dents (body space): exhaust tips (NOS
+## flames) and lamp centres (glows, the headlight beam). rest -> offset.
+var _pt_off := {}
+
+
+func _follow_dent(c: Vector3, d: Vector3, amount: float, radius: float, aabb: AABB) -> void:
+	var pts: Array = []
+	pts.append_array(lamp_pos.get("head", []))
+	pts.append_array(lamp_pos.get("tail", []))
+	var lamps_moved := false
+	if car:
+		pts.append_array(exhaust_tips(String(car.spec["body"])))
+	for p: Vector3 in pts:
+		var cur: Vector3 = p + (_pt_off.get(p, Vector3.ZERO) as Vector3)
+		var np := KitDamage.dent_point(p, cur, c, d, amount, radius, aabb, car.spec["size"], 1.0)
+		if np.distance_squared_to(cur) > 1e-8:
+			_pt_off[p] = np - p
+			if p in lamp_pos.get("head", []) or p in lamp_pos.get("tail", []):
+				lamps_moved = true
+	if lamps_moved and flares:
+		flares.queue_free()
+		flares = null
+		_make_flares()
+	if not head_lights.is_empty():
+		var heads: Array = lamp_pos["head"]
+		var mid := Vector3.ZERO
+		for p: Vector3 in heads:
+			mid += p + (_pt_off.get(p, Vector3.ZERO) as Vector3)
+		mid /= float(maxi(heads.size(), 1))
+		head_lights[0].position = Vector3(0.0, mid.y, mid.z - 0.54)
+	if _flame_root:
+		var tips := exhaust_tips(String(car.spec["body"]))
+		for i in mini(tips.size(), _flame_root.get_child_count()):
+			var pv := _flame_root.get_child(i) as Node3D
+			if pv and not pv is Light3D:
+				pv.position = (tips[i] as Vector3) + (_pt_off.get(tips[i], Vector3.ZERO) as Vector3) + Vector3(0, 0, 0.02)
+
+
+func dented_point(p: Vector3) -> Vector3:
+	return p + (_pt_off.get(p, Vector3.ZERO) as Vector3)
 
 
 ## Fast localized normal recomputation for dented vertices so crumpled metal
@@ -1575,6 +1610,17 @@ func reset_dents() -> void:
 			f.queue_free()
 	_frames.clear()
 	_lost.clear()
+	if not _pt_off.is_empty():
+		_pt_off.clear()
+		if flares:
+			flares.queue_free()
+			flares = null
+			_make_flares()
+		if _flame_root:
+			_flame_root.queue_free()
+			_flame_root = null
+			_flames.clear()
+			_flame_light = null
 	if _mods:
 		_build_mods()
 	if not _deformed:
@@ -1619,6 +1665,9 @@ var _surf_kinds: Array = []      # per surface: material name
 var _lost := {}                  # part -> true
 var _frames: Array = []          # chassis-anchored exposed internals where panels came off
 var _mods: Node3D                # Workshop kit
+var _kit_pending: Array = []     # KitDamage: queued kit bends
+var _kit_task := -1
+var _kit_job := {}
 
 
 static func _debris_budget() -> int:
@@ -2170,6 +2219,7 @@ func _build_mods() -> void:
 	var kit := kit_meshes(String(spec["body"]))
 	if kit.is_empty():
 		_build_mods_primitive(ram, pl, spikes, rear)
+		KitDamage.register_all(self)
 		return
 	# Fitted kit (tools/blender/build_workshop_kit.py): every piece was
 	# ray-cast onto this body, so it sits on the paint, not off it.
@@ -2199,6 +2249,7 @@ func _build_mods() -> void:
 			if side < 0.0:
 				mi.rotation.y = PI
 			_spins[i].add_child(mi)
+	KitDamage.register_all(self)
 
 
 # ------------------------------------------------------------------ NOS flames
@@ -2242,7 +2293,7 @@ func _nitro_flames(dt: float, bp: float, br: float) -> void:
 			# Cone along +Y -> pointing back (+Z), base on the pipe; the
 			# pivot at the tip stretches it.
 			var pivot := Node3D.new()
-			pivot.position = (tips[i] as Vector3) + Vector3(0, 0, 0.02)
+			pivot.position = dented_point(tips[i] as Vector3) + Vector3(0, 0, 0.02)
 			_flame_root.add_child(pivot)
 			mi.rotation.x = PI * 0.5
 			mi.position = Vector3(0, 0, FLAME_LEN * 0.5)

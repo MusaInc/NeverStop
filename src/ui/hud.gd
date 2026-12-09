@@ -811,30 +811,20 @@ func _draw_threats(vp: Vector2) -> void:
 
 
 ## Drift gauge (no sound needed): an arc under the car whose length is the
-## slide angle and whose side is the slide's direction, with the drift time;
-## the 360 is a ring that fills as the car comes round.
+## slide angle and whose side is the slide's direction, with the drift time.
 var _drift_vis := 0.0
 var _drift_side_vis := 1.0
 func _draw_drift(vp: Vector2) -> void:
 	if player == null or arena:
 		return
 	var dt := get_process_delta_time()
-	var on := player.drift_amt > 0.3 or player.spin_active
+	var on := player.drift_amt > 0.3
 	_drift_vis = move_toward(_drift_vis, 1.0 if on else 0.0, dt * (6.0 if on else 3.0))
 	if _drift_vis <= 0.01:
 		return
 	var a := _drift_vis
 	# Round the speedometer (below the car, never over it).
 	var c := Vector2(vp.x * 0.5, _safe.end.y - 58.0)
-	if player.spin_active:
-		var r := 66.0
-		draw_arc(c, r, 0, TAU, 48, Color(0, 0, 0, 0.4 * a), 8.0, true)
-		var sgn := -1.0 if player.spin_side < 0.0 else 1.0
-		draw_arc(c, r, -PI / 2, -PI / 2 + sgn * TAU * player.spin_progress, 48, Color(UiStyle.AMBER, a), 6.0, true)
-		var t := "360"
-		var w := UiStyle.text_width(t, 22, "black")
-		UiStyle.text(self, c + Vector2(-w * 0.5, -r - 12), t, 22, Color(UiStyle.AMBER, a), "black")
-		return
 	if player.drift_side != 0.0:
 		_drift_side_vis = player.drift_side
 	var ang := clampf(absf(player.drift_angle) / deg_to_rad(55.0), 0.0, 1.0)

@@ -292,6 +292,22 @@ func _district_heart(key: String) -> Vector2:
 	return Vector2(-900.0, 150.0)
 
 
+## NEVER STOP has no shop interiors (WorldState's ShopInterior runs on its
+## business sim): a unit cut into a building left a big empty rectangular
+## hole in its ground floor – and a room cars could drive into (owner
+## 2026-12-09). seal() gives each unit's building its solid ground floor
+## back: BuildingMesher draws the normal facade (with ShopfrontKit's 3D
+## shopfronts where the street has shops) and full collision. Called once
+## placement is final (after the district pass, which keeps claimed
+## buildings' heights); the units themselves stay (door points, ids).
+func seal() -> void:
+	for u: Dictionary in units:
+		var b: Dictionary = u["b"]
+		if (b.get("apt", {}) as Dictionary).get("ground", false):
+			b.erase("apt")
+			b.erase("_features")
+
+
 func _far_from_others(c: Dictionary, spacing := SPACING) -> bool:
 	var p := Vector2(float(c["pos"][0]), float(c["pos"][2]))
 	for u in units:

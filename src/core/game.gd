@@ -416,7 +416,6 @@ func spawn_player(id: String) -> void:
 	player.part_lost.connect(_on_part_lost)
 	player.damaged.connect(_on_player_damaged)
 	player.splashed.connect(_on_player_splash)
-	player.stunt.connect(_on_player_stunt)
 	player.landed.connect(func(a, v):
 		if score:
 			score.on_landed(a, v)
@@ -1206,26 +1205,6 @@ func _notification(what: int) -> void:
 	# iOS can kill a backgrounded app without warning: flush the profile.
 	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_WM_CLOSE_REQUEST:
 		SaveData.save()
-
-
-## The 360: points (a clean exit pays more, tops up NOS and lifts the
-## chain), a lens punch and a haptic tick, all readable with the sound off.
-func _on_player_stunt(kind: String, clean: bool) -> void:
-	if state != State.PLAYING:
-		return
-	if kind == "uturn":
-		if score:
-			score.award("SLIDE U-TURN", 250.0)
-		Settings.haptic(20, 0.35)
-		return
-	if kind != "360":
-		return
-	if score:
-		score.award("CLEAN 360" if clean else "360", 900.0 if clean else 350.0)
-	if clean:
-		player.nitro_amount = minf(1.0, player.nitro_amount + 0.25)
-		camera.kick_fov(5.0)
-	Settings.haptic(40 if clean else 20, 0.6 if clean else 0.35)
 
 
 func _on_player_splash(at: Vector3, sp: float) -> void:

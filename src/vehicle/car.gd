@@ -63,9 +63,6 @@ const LOW_SPEED_PIVOT := 1.0
 const LOW_LOCK := 0.2
 ## How hard a held drift curves round (x tyre grip): a slide turns tighter than gripping.
 const DRIFT_PATH := 1.25
-## The 360: one full turn of the body relative to the direction of travel.
-const SPIN_RATE_MAX := 8.5      # rad/s of rotation relative to the travel direction
-const SPIN_DECEL := 16.0        # rad/s² – the rotation eases off into the exit
 ## A police car hitting the player this hard (m/s of impulse) on a side or
 ## rear quarter spins the player out: control comes back after spin_out_t.
 ## (Was 12.5: only a T-bone at ~45 km/h counted, so police contact rarely
@@ -82,8 +79,6 @@ var handbrake := false
 ## Engine and top-speed multiplier (police catch-up out of view; 1 = stock).
 var pace := 1.0
 var power_slide := 0.0  # 0..1 progressive rear slip from the drive pad
-## A one-off "stunt" (the 360): kind, clean exit. Score + HUD listen.
-signal stunt(kind: String, clean: bool)
 var nitro := false
 ## Kickdown: the gearbox drops a gear for full-throttle overtaking (City
 ## Empire's drive pad, slide up). More pull through the mid range, no boost
@@ -167,26 +162,8 @@ var _drift_age := 0.0
 var _drift_exit_t := 0.0
 var _counter_t := 0.0
 var _hb_prev := false
-## Over-rotation (2026-12-08 rework – no double-tap, owner: "part of the
-## same control"): hold a drift at full lock with DRIFT held (or full
-## throttle) once it's at its widest angle and the car keeps rotating;
-## how hard you push sets how fast. Ease the wheel off and it stops where
-## it is – back into the drift under ~110°, a slide-round U-turn past that,
-## all the way round is the 360.
-var spin_active := false
-var spin_side := 0.0
-var spin_progress := 0.0        # 0..1 of the full rotation (HUD)
-var last_spin_clean := false
-var _spin_u := 0.0              # unwrapped body angle vs travel (rad)
-var _spin_t := 0.0
-var _spin_v0 := 0.0
-var _beta_prev := 0.0
-var _push_t := 0.0
-## After a slide U-turn: hold the heading while the tyres scrub the old
-## travel off (grip alone swung the body back round), then drive away.
-var _uturn_t := 0.0
-const OVER_HOLD := 0.3          # s pushed at the widest angle before it rotates on
-const UTURN_A := 110.0          # deg: released past this = a U-turn, not a drift
+## (The pushed 360 / slide U-turn was removed 2026-12-09 at the owner's
+## request: a drift stays a drift, however hard it's pushed.)
 ## Seconds of a police spin-out left (no yaw help).
 var spin_out_t := 0.0
 var _tyre_f := Vector3.ZERO      # planar sum of the tyre forces this step
@@ -722,11 +699,8 @@ func _physics_process(dt: float) -> void:
 			lat_mu = minf(lat_mu, slide_mu)
 		elif not front and slide > 0.0:
 			lat_mu = minf(lat_mu, mu_w * lerpf(1.0, 0.53, slide))
-		# Drift mode: the rears let go (the drift controller does the rest);
-		# in the 360 neither axle fights the rotation.
-		if spin_active:
-			lat_mu *= 0.3
-		elif not front and drift_amt > 0.0:
+		# Drift mode: the rears let go (the drift controller does the rest).
+		if not front and drift_amt > 0.0:
 			lat_mu = minf(lat_mu, mu_w * lerpf(1.0, 0.5, drift_amt))
 		var f_lat: float = -signf(slip) * lat_mu * fz
 		# Low speed: kill creep sideways (parking-lot stability).
@@ -858,26 +832,12 @@ func _physics_process(dt: float) -> void:
 			var pf := -(lat - lat_kin) * mass * float(spec.get("path_follow", 3.0)) * (0.35 + 0.65 * absf(str_in))
 			pf *= smoothstep(1.5, 3.0, speed)
 			apply_central_force(right * clampf(pf, -mass * GRAVITY * 0.9, mass * GRAVITY * 0.9) * (1.0 - 0.88 * slide) * grip_w)
-		if drift_amt > 0.0 or spin_active:
+		if drift_amt > 0.0:
 			var d := _drift_control(beta, str_in, thr, mu, fs, vel, right)
-			var dk := 1.0 if spin_active else drift_amt
-			want = lerpf(want, d.x, dk)
-			assist = lerpf(assist, d.y, dk)
-		if _uturn_t > 0.0:
-			_uturn_t -= get_physics_process_delta_time()
-			var fwd_v := vel.dot(-global_basis.z)
-			if fwd_v > 1.0 or speed < 1.0 or spin_out_t > 0.0:
-				_uturn_t = 0.0
-			else:
-				want = 0.0
-				assist = 1.0
-				var avu := angular_velocity
-				angular_velocity = Vector3(avu.x, avu.y * 0.8, avu.z)
-				var hv := Vector3(vel.x, 0.0, vel.z)
-				if hv.length() > 0.1:
-					apply_central_force(-hv.normalized() * mass * GRAVITY * minf(mu, 1.2) * 0.85)
+			want = lerpf(want, d.x, drift_amt)
+			assist = lerpf(assist, d.y, drift_amt)
 		# Spun out by a big hit: the tyres alone, briefly (no yaw help).
-		if spin_out_t > 0.0 and not spin_active:
+		if spin_out_t > 0.0:
 			assist = minf(assist, lerpf(0.9, 0.08, clampf(spin_out_t / 0.5, 0.0, 1.0)))
 		var dyaw := (want - yaw_rate)
 		apply_torque(up * clampf(dyaw, -3.0, 3.0) * inertia.y * assist * 10.0)
@@ -971,58 +931,15 @@ func _physics_process(dt: float) -> void:
 	Prof.end("car")
 
 
-## Drift mode on/off, side swaps and the 360's trigger (see drift_mode).
-func _drift_state(dt: float, beta: float, beta_full: float, str_in: float, thr: float, brk: float, slide: float, ground: int) -> void:
+## Drift mode on/off and side swaps (see drift_mode).
+func _drift_state(dt: float, beta: float, _beta_full: float, str_in: float, thr: float, brk: float, slide: float, ground: int) -> void:
 	var hb_edge := handbrake and not _hb_prev
 	_hb_prev = handbrake
-	var dbeta := wrapf(beta_full - _beta_prev, -PI, PI)
-	_beta_prev = beta_full
 	if disabled or in_water or spin_out_t > 0.0:
 		drift_mode = false
-		if spin_active:
-			_end_spin(false, false)
-	if spin_active:
-		_spin_u += dbeta
-		_spin_t += dt
-		spin_progress = clampf(_spin_u * spin_side / TAU, 0.0, 1.0)
-		var turned := _spin_u * spin_side
-		var left := TAU - turned
-		var into_s := str_in * spin_side
-		if into_s < 0.35 and not handbrake and left >= deg_to_rad(18.0) and turned < deg_to_rad(250.0):
-			# Let go: it stops rotating where it is (past ~250° it's nearly
-			# round – it comes the rest of the way and lines up with travel).
-			_end_spin(false, false)
-			if turned < deg_to_rad(UTURN_A) and speed > 6.0:
-				drift_mode = true
-				drift_side = spin_side
-				_drift_age = 0.0
-				_drift_exit_t = 0.0
-			elif turned >= deg_to_rad(UTURN_A):
-				_uturn_t = 1.2
-				drift_amt = 0.0   # (the drift controller would curve the path on)
-				stunt.emit("uturn", true)
-		elif left < deg_to_rad(18.0):
-			# Clean: the wheel centred (or catching) as it comes round.
-			var clean := str_in * spin_side < 0.45 and speed > _spin_v0 * 0.35
-			_end_spin(true, clean)
-			if not clean and str_in * spin_side > 0.45:
-				drift_mode = true
-				drift_side = spin_side
-				_drift_age = 0.0
-		elif ground < 2 and _spin_t > 0.2 or speed < 3.0 or _spin_t > 4.0:
-			_end_spin(false, false)
-	elif drift_mode:
+	if drift_mode:
 		_drift_age += dt
 		var into := str_in * drift_side
-		# Pushed past the limit: full lock with DRIFT held (or full throttle)
-		# at the drift's widest angle for a moment – it rotates on.
-		var widest := deg_to_rad(float(spec.get("drift_max", 44.0))) * 0.8
-		var pushing := into > 0.85 and (handbrake or thr > 0.9) and beta * drift_side > widest and speed > 9.0 and ground >= 3
-		_push_t = _push_t + dt if pushing else 0.0
-		if _push_t > OVER_HOLD:
-			_push_t = 0.0
-			_start_spin(beta)
-			return
 		# Flick across into the next bend: full opposite lock with a DRIFT
 		# tap, or held opposite lock on the throttle.
 		_counter_t = _counter_t + dt if into < -0.55 else 0.0
@@ -1037,8 +954,8 @@ func _drift_state(dt: float, beta: float, beta_full: float, str_in: float, thr: 
 		if _drift_exit_t > 0.08:
 			drift_mode = false
 	else:
-		# (Drift mode and the 360 are the player's: AI drivers dab the
-		# handbrake for tight turns and must never pirouette.)
+		# (Drift mode is the player's: AI drivers dab the handbrake for
+		# tight turns.)
 		var moving := role == "player" and speed > 9.0 and forward_speed > 6.0 and ground >= 3 and not disabled and not in_water and spin_out_t <= 0.0
 		var steering := absf(str_in) > 0.25
 		var slid := absf(beta) > deg_to_rad(14.0) and thr > 0.5 and str_in * signf(beta) > 0.0
@@ -1048,29 +965,11 @@ func _drift_state(dt: float, beta: float, beta_full: float, str_in: float, thr: 
 			_drift_age = 0.0
 			_drift_exit_t = 0.0
 			_counter_t = 0.0
-	var on := drift_mode or spin_active
+	var on := drift_mode
 	drift_amt = move_toward(drift_amt, 1.0 if on else 0.0, dt * (7.0 if on else 3.2))
 
 
-func _start_spin(_beta: float) -> void:
-	spin_active = true
-	spin_side = drift_side
-	_spin_u = _beta_prev
-	_spin_t = 0.0
-	_spin_v0 = speed
-	spin_progress = 0.0
-	drift_mode = false
-
-
-func _end_spin(completed: bool, clean: bool) -> void:
-	spin_active = false
-	spin_progress = 0.0
-	last_spin_clean = completed and clean
-	if completed:
-		stunt.emit("360", clean)
-
-
-## The drift and 360 controllers: returns (wanted yaw rate, assist) and
+## The drift controller: returns (wanted yaw rate, assist) and
 ## steers the car's path and speed with a correction on top of the tyres.
 func _drift_control(beta: float, str_in: float, thr: float, mu: float, fs: float, vel: Vector3, right: Vector3) -> Vector2:
 	var vflat := Vector3(vel.x, 0.0, vel.z)
@@ -1078,52 +977,29 @@ func _drift_control(beta: float, str_in: float, thr: float, mu: float, fs: float
 	if v < 1.0:
 		return Vector2(0.0, 0.9)
 	var vdir := vflat / v
-	var side := spin_side if spin_active else drift_side
+	var side := drift_side
 	# Toward the inside of the slide (drift_side +1 = right-hander).
 	var inward := Vector3(-vdir.z, 0.0, vdir.x) * side
-	var want := 0.0
-	var assist := 0.0
-	var a_lat := 0.0
-	var a_t := 0.0
+	var max_a := deg_to_rad(float(spec.get("drift_max", 44.0)))
+	var into := clampf(str_in * side, -1.0, 1.0)
+	# Angle: steering into the slide and throttle open it up; the DRIFT
+	# button held kicks the tail further out.
+	var amt := clampf(0.3 + 0.55 * maxf(into, 0.0) + 0.25 * (thr - 0.5) + (0.25 if handbrake else 0.0), 0.15, 1.15)
+	var b_t := side * max_a * amt
+	# Line: how tightly it curves (steering), about a grip turn's worth.
+	var a_lat := mu * GRAVITY * clampf(0.5 + 0.55 * into, 0.15, 1.05) * float(spec.get("drift_turn", 1.0))
+	var path_rate := -side * a_lat / maxf(v, 6.0)
+	var want := (path_rate - clampf((b_t - beta) * 4.0, -3.0, 3.0)) * fs
+	var assist := maxf(float(spec.get("drift_assist", 0.55)), 0.7)
+	# Speed: throttle holds it, angle and the handbrake scrub it.
+	var a_t := thr * float(spec.get("drift_drive", 3.4)) - absf(beta) * 2.6 - (1.0 - thr) * 1.5 - (2.6 if handbrake else 0.0)
 	var blend := 0.8
-	if spin_active:
-		# One full turn relative to the direction of travel, quick in the
-		# middle and easing into the exit; the car keeps sliding the way it
-		# was going, curving gently and scrubbing a little speed.
-		var left := maxf(TAU - _spin_u * side, 0.0)
-		# How hard you push sets the rate: just past the lock point a slow
-		# swing, full lock + DRIFT a quick one. Eases into the exit.
-		var push := clampf((str_in * side - 0.35) / 0.65, 0.0, 1.0)
-		var top_rate := SPIN_RATE_MAX * lerpf(0.4, 1.0, push) * (1.0 if handbrake else 0.85)
-		var rate := clampf(sqrt(2.0 * SPIN_DECEL * left), 2.0, maxf(top_rate, 2.0))
-		a_lat = mu * GRAVITY * 0.22
-		var path_rate := -side * a_lat / maxf(v, 6.0)
-		# (No forward-sign flip: half-way round the car is travelling backwards.)
-		want = path_rate - side * rate
-		assist = 1.0
-		a_t = -3.2 + 1.4 * thr
-		blend = 0.95
-	else:
-		var max_a := deg_to_rad(float(spec.get("drift_max", 44.0)))
-		var into := clampf(str_in * side, -1.0, 1.0)
-		# Angle: steering into the slide and throttle open it up; the DRIFT
-		# button held kicks the tail further out.
-		var amt := clampf(0.3 + 0.55 * maxf(into, 0.0) + 0.25 * (thr - 0.5) + (0.25 if handbrake else 0.0), 0.15, 1.15)
-		var b_t := side * max_a * amt
-		# Line: how tightly it curves (steering), about a grip turn's worth.
-		a_lat = mu * GRAVITY * clampf(0.5 + 0.55 * into, 0.15, 1.05) * float(spec.get("drift_turn", 1.0))
-		var path_rate := -side * a_lat / maxf(v, 6.0)
-		want = (path_rate - clampf((b_t - beta) * 4.0, -3.0, 3.0)) * fs
-		assist = maxf(float(spec.get("drift_assist", 0.55)), 0.7)
-		# Speed: throttle holds it, angle and the handbrake scrub it.
-		a_t = thr * float(spec.get("drift_drive", 3.4)) - absf(beta) * 2.6 - (1.0 - thr) * 1.5 - (2.6 if handbrake else 0.0)
-		blend = 0.8
 	var top: float = spec["top_speed"]
 	if v > top * 0.9:
 		a_t = minf(a_t, 0.0)
 	var desired := (vdir * a_t + inward * a_lat) * mass
 	var actual := Vector3(_tyre_f.x, 0.0, _tyre_f.z)
-	var corr := (desired - actual) * blend * (1.0 if spin_active else drift_amt)
+	var corr := (desired - actual) * blend * drift_amt
 	apply_central_force(corr.limit_length(mass * GRAVITY * 1.5))
 	return Vector2(want, assist)
 
@@ -1358,7 +1234,7 @@ func _handle_impacts() -> void:
 		# ...except a hard hit from a police car on a side or the rear
 		# quarter (an interceptor T-bone or a fast PIT): that spins you out.
 		var quarter := side == "left" or side == "right" or (side == "rear" and absf(local.x) > size.x * 0.2)
-		if oc2.role == "police" and dv > SPIN_OUT_DV and quarter and not spin_active:
+		if oc2.role == "police" and dv > SPIN_OUT_DV and quarter:
 			spin_out_t = clampf(0.7 + (dv - SPIN_OUT_DV) / 12.0, 0.7, 1.5)
 			# Spin the way the hit turns the body: a blow ahead of the centre
 			# swings the nose away from it, one behind swings the tail.
@@ -1379,8 +1255,6 @@ func _handle_impacts() -> void:
 			angular_velocity = Vector3(av.x, av.y * 0.85, av.z)
 		else:
 			angular_velocity = Vector3(av.x, av.y * 0.5, av.z)
-		if spin_active and dv > 8.0:
-			_end_spin(false, false)
 	Prof.begin("car_impact_signal")
 	impact.emit(dv, at, n, other)
 	Prof.end("car_impact_signal")
