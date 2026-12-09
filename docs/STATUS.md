@@ -1,3 +1,27 @@
+# Status: 2026-12-09 (both modes pass, branch `pursuit-pass`)
+
+Owner: "make big improvements to both game modes".
+
+- **Pursuit: GETAWAY gates** (`src/modes/getaway.gd`). One red gate at a time, 320–650 m away on a road and weighted to the way you're heading, with a clock set by the distance (straight distance × 1.45 at 21 m/s, plus 9 s).
+  - Making a gate in time adds +0.25 to a run-wide multiplier on every skill point (up to ×2.5), tops up the NOS by half and pays 500 + 250 × streak points.
+  - Every 4th gate shakes the heat: the director's clock moves back one level, and up to 4 trailing units out of sight are sent away.
+  - Missing the clock loses the streak; the chase goes on and a new gate appears after 4 s.
+  - HUD: a plate under the minimap (streak, multiplier, distance, the clock with its bar), a diamond on the gate or an arrow at the screen edge, and a pinned minimap marker.
+  - Also: a new contract ("Make N getaway gates"), a results row (gates · best streak), and a line in How to play.
+- **Battle: the arena comes apart.**
+  - Sky Arena: the disc's edge falls in four stages (40/62/84/106 s → 54/45/36/28 m across). Each stage is warned 4 s ahead with the doomed band strobing red on the deck shader, then the band drops away in pieces. Collision, KO line, hazard stripe, wall, rim and underside all shrink together. Bots get in off the band.
+  - Rooftop Rumble: sudden death at 70 s, then a link is blown every 16 s, the busiest first. A link only goes if every roof with a car on it can still reach the others, and bots ignore cars they can't reach.
+  - Sudden death makes every shove ×1.4. A rematch restores everything.
+- **Battle: power-up crates** (`src/modes/arena_powerups.gd`). Up to 3 on the floor, the first 6 s after GO, then every 7–10 s; never on the band that's about to fall, never on a bridge.
+  - SLAM: the next hit ×2.2, kept for up to 12 s.
+  - SHIELD: hits move you ×0.3 for 6 s.
+  - BOOST: 2 s of ground thrust plus a full NOS tank.
+  - Rivals grab crates when one is near and nearer than the fight. Shield bubble and slam ring auras; HUD plates with time bars; minimap squares.
+  - Applied to every shove through `Arena.shove_mult` (the bot impact handler and `Game._ram`).
+- **Capture flags**: `--gate-near` (the first gate 55 m up your lane), `--arena-time=s` (jump the battle clock at GO), and `--view` now holds in battles. Sheets: `screenshots/sky_collapse3_sheet.png`, `screenshots/gate_hud4_sheet.png`.
+- **Tests**: new `game.test_2j_getaway_gates` and `game.test_9f_battle_hazards`.
+- **Not device-verified**: how the gate clock and the arena timings feel in human play still needs a real session.
+
 # Status: 2026-12-09 (3.1.0 TestFlight feedback, branch `pursuit-pass`)
 
 Owner, after build 24: "vehicle attachments need to be wrapped to the vehicle when the vehicle is damaged, all accessories need to react to damage", "remove 360 spins", big rectangular holes in buildings "from the shops in WorldState, add the shops or cover it".

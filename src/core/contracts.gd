@@ -23,6 +23,7 @@ const KINDS := {
 	"chain": ["Build a x%.1f chain", "chain", "peak", [2.5, 4.0, 5.5, 7.0], 1200, 160],
 	"smash": ["Smash %d street objects", "smashed", "delta", [5, 10, 18, 30], 700, 90],
 	"roadblock": ["Escape %d roadblock", "roadblocks", "delta", [1, 1, 2, 3], 1600, 240],
+	"checkpoint": ["Make %d getaway gates", "checkpoints", "delta", [1, 2, 3, 5], 1100, 160],
 }
 const SLOTS := 3
 

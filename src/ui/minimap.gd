@@ -135,7 +135,7 @@ func _draw_overlay() -> void:
 		var off := sp - ctr
 		var edge := off.length() > rad - 9.0
 		if edge:
-			if m[1] != "roadblock" and m[1] != "heli" and m[1] != "repair_pin":
+			if m[1] != "roadblock" and m[1] != "heli" and m[1] != "repair_pin" and m[1] != "gate":
 				continue  # only roadblocks, the helicopter and the nearest repair are pinned to the rim
 			sp = ctr + off.normalized() * (rad - 9.0)
 		_marker(ov, sp, String(m[1]), edge)
@@ -158,7 +158,7 @@ func _draw_overlay() -> void:
 
 
 static func _prio(kind: String) -> int:
-	return {"ambush": 5, "repair_pin": 5, "repair": 3, "cash": 2, "roadblock": 4, "heli": 3, "heavy": 2, "patrol": 2, "interceptor": 2, "wreck": 0}.get(kind, 1)
+	return {"gate": 6, "ambush": 5, "repair_pin": 5, "repair": 3, "cash": 2, "roadblock": 4, "heli": 3, "heavy": 2, "patrol": 2, "interceptor": 2, "wreck": 0}.get(kind, 1)
 
 
 func _marker(ov: Control, p: Vector2, kind: String, pinned: bool) -> void:
@@ -192,6 +192,17 @@ func _marker(ov: Control, p: Vector2, kind: String, pinned: bool) -> void:
 			ov.draw_circle(p, pr, Color(0.03, 0.06, 0.04, 0.85))
 			ov.draw_rect(Rect2(p + Vector2(-4.5, -1.5), Vector2(9, 3)), UiStyle.GREEN)
 			ov.draw_rect(Rect2(p + Vector2(-1.5, -4.5), Vector2(3, 9)), UiStyle.GREEN)
+		"crate_slam", "crate_shield", "crate_boost":
+			var cc: Color = ArenaPowerups.COLS[kind.trim_prefix("crate_")]
+			ov.draw_rect(Rect2(p - Vector2(5, 5), Vector2(10, 10)), Color(0.03, 0.03, 0.04, 0.9))
+			ov.draw_rect(Rect2(p - Vector2(3.5, 3.5), Vector2(7, 7)), cc)
+		"gate":
+			# The getaway gate: a red chequered flag-diamond, pulsing.
+			var gr := 7.5 + (1.0 + sin(t * 6.0)) * 1.2
+			ov.draw_circle(p, gr, Color(0.06, 0.02, 0.02, 0.9))
+			var dpts := PackedVector2Array([p + Vector2(0, -6), p + Vector2(6, 0), p + Vector2(0, 6), p + Vector2(-6, 0)])
+			ov.draw_colored_polygon(dpts, Getaway.COL)
+			ov.draw_polyline(dpts + PackedVector2Array([dpts[0]]), Color(1, 1, 1, 0.95), 1.4, true)
 		"cash":
 			# A gold coin with a dark edge.
 			ov.draw_circle(p, 5.6, Color(0.08, 0.06, 0.02, 0.85))

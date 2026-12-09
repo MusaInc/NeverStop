@@ -58,6 +58,8 @@ var drop_cash := 0
 const DROP_CASH := 120
 const DROP_POINTS := 600.0
 var kit: BattleKit
+## Pursuit: getaway checkpoints (streak multiplier, heat shake-off).
+var getaway: Getaway
 var menus: Node            # Menus (title, garage, records, settings, pause, results)
 var car_id := "kestrel"
 var last_result := {}
@@ -267,6 +269,16 @@ func _ready() -> void:
 	add_child(cash_drops)
 	cash_drops.setup(net, player)
 	cash_drops.collected.connect(_on_cash_drop)
+	getaway = Getaway.new()
+	getaway.name = "Getaway"
+	add_child(getaway)
+	getaway.setup(net, player, director)
+	getaway.reached.connect(_on_gate_reached)
+	getaway.missed.connect(_on_gate_missed)
+	getaway.appeared.connect(func(_at):
+		if hud and state == State.PLAYING:
+			hud.notice("GETAWAY GATE  ·  MAKE IT IN %d s" % int(getaway.limit)))
+	score.getaway = getaway
 	kit = BattleKit.new()
 	kit.name = "BattleKit"
 	add_child(kit)
@@ -278,6 +290,7 @@ func _ready() -> void:
 	hud.kit = kit
 	hud.repairs = repairs
 	hud.cash_drops = cash_drops
+	hud.getaway = getaway
 	kit.hit.connect(func(kind, c):
 		if arena and arena.running and c is Car:
 			(c as Car).last_hit_by = player
@@ -435,6 +448,8 @@ func spawn_player(id: String) -> void:
 		repairs.player = player
 	if cash_drops:
 		cash_drops.player = player
+	if getaway:
+		getaway.player = player
 	if director:
 		director.player = player
 		civilians.player = player
@@ -485,7 +500,12 @@ func start_run() -> void:
 		contracts.stop()
 		repairs.clear()
 		cash_drops.clear()
+		getaway.clear()
 	else:
+		getaway.begin(int(args["seed"]) + 13 if args.has("seed") else -1)
+		getaway.near = args.has("gate-near")
+		if args.has("nogetaway"):
+			getaway.clear()
 		contracts.begin(score, int(args["seed"]) if args.has("seed") else -1)
 		repairs.begin(int(args["seed"]) if args.has("seed") else -1)
 		cash_drops.begin(int(args["seed"]) + 7 if args.has("seed") else -1)
@@ -551,6 +571,7 @@ func _battle_arena() -> Arena:
 		a.knocked_out.connect(_on_knocked_out)
 		a.finished.connect(_on_battle_won)
 		a.crashed_down.connect(_on_crashed_down)
+		a.alert.connect(_on_arena_alert)
 		_arenas[mode] = a
 		print("Arena %s: %d ms" % [mode, Time.get_ticks_msec() - t0])
 	var ar: Arena = _arenas[mode]
@@ -577,6 +598,7 @@ func _begin_battle() -> void:
 		civilians._park(c)
 	repairs.clear()
 	cash_drops.clear()
+	getaway.clear()
 	var r := RandomNumberGenerator.new()
 	r.seed = int(args["seed"]) if args.has("seed") else randi()
 	var ids: Array = CarCatalog.ORDER.filter(func(i): return i != car_id)
@@ -603,6 +625,13 @@ func _begin_battle() -> void:
 		bot = null
 		input.enabled = false
 	arena.begin(player, rivals, int(args["seed"]) if args.has("seed") else -1, auto)
+	arena.time_skip = float(args.get("arena-time", "0"))
+	if not arena.powerups.picked.is_connected(_on_powerup):
+		arena.powerups.picked.connect(_on_powerup)
+		arena.powerups.slam_hit.connect(_on_slam_hit)
+		arena.powerups.blocked.connect(func(v):
+			if v == player and fx:
+				fx.impact(player.global_position + Vector3.UP, Vector3.UP, 8.0, ArenaPowerups.COLS["shield"]))
 	world.build_all_near(arena.centre, 420.0)
 	arena.clear_roofs(world, true)
 	camera.set_target(player, true)
@@ -644,6 +673,43 @@ func _on_knocked_out(c: Car, by: Car, place: int) -> void:
 			audio.event_chime(1000)
 	else:
 		hud.notice("%s IS OUT  ·  %d LEFT" % [who, arena.alive.size()])
+
+
+## The arena coming apart / sudden death.
+func _on_arena_alert(text: String, warn: bool) -> void:
+	if state != State.PLAYING:
+		return
+	if warn:
+		hud._warning(text)
+		Settings.haptic(40, 0.4)
+	else:
+		hud.notice(text)
+		camera.shake(0.45)
+		Settings.haptic(110, 0.9)
+		if audio:
+			audio.play("crash_heavy_%d" % (randi() % 3), 0.0, 0.6)
+
+
+func _on_powerup(c: Car, kind: String) -> void:
+	if state != State.PLAYING or c != player:
+		return
+	var what: String = {"slam": "SLAM READY  ·  NEXT HIT ×2", "shield": "SHIELD UP", "boost": "BOOST!"}[kind]
+	hud.notice(what)
+	hud.flash(ArenaPowerups.COLS[kind], 0.25)
+	if audio:
+		audio.play("repair", -2.0, 1.4)
+	Settings.haptic(50, 0.6)
+
+
+func _on_slam_hit(by: Car, victim: Car) -> void:
+	if fx and is_instance_valid(victim):
+		fx.impact(victim.global_position + Vector3.UP, Vector3.UP, 26.0, ArenaPowerups.COLS["slam"])
+	if by == player and state == State.PLAYING:
+		score.award("POWER SLAM", 400.0)
+		camera.shake(0.6)
+		_time_fx(0.15, 220.0, 0.6)
+	elif victim == player:
+		camera.shake(0.5)
 
 
 ## A knocked-out car hits the street (or a lower roof) far below.
@@ -797,6 +863,7 @@ func enter_menu() -> void:
 		audio.menu_mode = true
 	repairs.clear()
 	cash_drops.clear()
+	getaway.clear()
 	kit.reset()
 	# Attract mode: the autopilot drives with a couple of cops in tow, framed
 	# on the right third of the screen, clear of the title's panels.
@@ -870,6 +937,7 @@ func _on_busted() -> void:
 	camera.orbit(camera.view_yaw() + PI)
 	touch.visible = false
 	contracts.stop()
+	getaway.clear()
 	last_result = score.summary()
 	last_result["car"] = car_id
 	last_result["contracts"] = contracts.done_count
@@ -934,12 +1002,14 @@ func _ram(strength: float, at: Vector3, n: Vector3, oc: Car) -> bool:
 	var k := clampf((closing - RAM_MIN) / 22.0, 0.0, 1.0)
 	var weight := clampf(player.mass / maxf(oc.mass, 1.0), 0.6, 1.8) * float(player.spec.get("ram", 1.0))
 	var cop := oc.role == "police"
+	# Battles: sudden death, a SLAM charge, the victim's SHIELD.
+	var amp := arena.shove_mult(player, oc) if arena and arena.running else 1.0
 	# Shove, pop and spin the victim (more for a T-bone than a rear-end).
 	var side := absf(to.dot(oc.global_basis.x))
-	var push := to * closing * (0.28 + 0.22 * k) * weight
-	oc.linear_velocity += push + Vector3.UP * (1.2 + 3.2 * k) * clampf(weight, 0.7, 1.4)
+	var push := to * closing * (0.28 + 0.22 * k) * weight * amp
+	oc.linear_velocity += push + Vector3.UP * (1.2 + 3.2 * k) * clampf(weight, 0.7, 1.4) * minf(amp, 1.6)
 	var spin_dir := signf(pv.cross(to).y + 0.001)
-	oc.angular_velocity += Vector3(randf_range(-0.6, 0.6) * k, spin_dir * (1.0 + 2.6 * side) * (0.5 + k) * weight, randf_range(-1.2, 1.2) * k)
+	oc.angular_velocity += Vector3(randf_range(-0.6, 0.6) * k, spin_dir * (1.0 + 2.6 * side) * (0.5 + k) * weight * minf(amp, 1.6), randf_range(-1.2, 1.2) * k)
 	# We barrel on: give back part of the speed the hit took.
 	var lost := pv.length() - player.linear_velocity.length()
 	if lost > 0.0:
@@ -1106,6 +1176,32 @@ func _on_cash_drop(_at: Vector3) -> void:
 	Settings.haptic(50, 0.5)
 
 
+## A getaway gate made in time: streak up, the multiplier with it.
+func _on_gate_reached(n: int, streak: int, at: Vector3, heat_drop: bool) -> void:
+	if state != State.PLAYING:
+		return
+	score.checkpoints = n
+	score.best_streak = maxi(score.best_streak, streak)
+	score.award("GETAWAY GATE  ×%.2f" % getaway.multiplier(), 500.0 + 250.0 * mini(streak, 8))
+	if heat_drop:
+		hud.notice("HEAT SHAKEN  ·  THEY'VE LOST YOU")
+		if audio:
+			audio.event_chime(3000)
+	hud.flash(Getaway.COL, 0.3)
+	camera.punch(-4.0)
+	if fx:
+		fx.impact(at + Vector3.UP, Vector3.UP, 10.0, Getaway.COL)
+	if audio:
+		audio.play("repair", 0.0, 1.25)
+	Settings.haptic(70, 0.7)
+
+
+func _on_gate_missed(lost: int) -> void:
+	if state != State.PLAYING:
+		return
+	hud.notice("GATE MISSED" + ("  ·  STREAK x%d LOST" % lost if lost > 0 else ""))
+
+
 func _physics_process(dt: float) -> void:
 	Prof.begin("game")
 	_time += dt
@@ -1150,8 +1246,9 @@ func _physics_process(dt: float) -> void:
 			# GO: hand the car over, camera back behind it.
 			_held = false
 			input.enabled = not args.has("bot")
-			camera.chase()
-			camera.set_target(player, false)
+			if not args.has("view"):
+				camera.chase()
+				camera.set_target(player, false)
 	if state == State.PLAYING and arena:
 		# Battles: no lanes to snap to, just back on the wheels where it is.
 		if player.upside_time > 2.0 or Input.is_action_just_pressed("recover"):

@@ -25,6 +25,7 @@ var contracts: Contracts
 var kit: BattleKit
 var repairs: RepairPickups
 var cash_drops: RepairPickups
+var getaway: Getaway
 var arena: Arena                 # set during a battle (Sky Arena / Rooftop Rumble)
 var touch_mode := false
 ## First-run coach: one prompt at a time until the player has done it.
@@ -291,6 +292,9 @@ func _process(dt: float) -> void:
 				for c in arena.alive:
 					if c != player and is_instance_valid(c):
 						ms.append([c.global_position, "rival"])
+				if arena.powerups:
+					for cp in arena.powerups.live:
+						ms.append([cp["pos"], "crate_" + str(cp["kind"])])
 			if repairs and repairs.active and player:
 				var near := repairs.nearest(player.global_position)
 				for rp in repairs.positions():
@@ -298,6 +302,8 @@ func _process(dt: float) -> void:
 			if cash_drops and cash_drops.active:
 				for cp in cash_drops.positions():
 					ms.append([cp, "cash"])
+			if getaway and getaway.has_target() and not arena:
+				ms.append([getaway.target, "gate"])
 			minimap.markers = ms
 	for e in _events:
 		e[3] += dt
@@ -388,6 +394,7 @@ func _draw() -> void:
 	_draw_threats(vp)
 	_draw_drift(vp)
 	_draw_contracts(s)
+	_draw_getaway(vp)
 	_draw_coach(vp)
 	if arena:
 		_draw_countdown(vp)
@@ -562,6 +569,27 @@ func _draw_battle(x: float, y: float) -> void:
 		draw_rect(Rect2(x + i * 13, y + 24, 9, 9), col)
 	var ko := arena.knockouts(player)
 	UiStyle.text(self, Vector2(x, y + 52), "KNOCKOUTS  %d" % ko, 13, Color(UiStyle.AMBER, 0.9), "black")
+	var yy := y + 62.0
+	if arena.sudden_death:
+		var blink := fmod(Time.get_ticks_msec() / 1000.0 * 2.0, 1.0) < 0.7
+		var sd := "SUDDEN DEATH"
+		var sw := UiStyle.text_width(sd, 12, "caps")
+		UiStyle.slant(self, Rect2(x, yy, sw + 22, 20), Color(UiStyle.RED, 0.9 if blink else 0.55), 0.3)
+		UiStyle.text(self, Vector2(x + 11, yy + 15), sd, 12, UiStyle.WHITE, "caps")
+		yy += 26.0
+	# Power-ups held: a coloured plate each, with the time left.
+	if arena.powerups:
+		for st in arena.powerups.status(player):
+			var k: String = st[0]
+			var col: Color = ArenaPowerups.COLS[k]
+			var nm: String = ArenaPowerups.NAMES[k] + ("  READY" if k == "slam" else "")
+			var w := maxf(UiStyle.text_width(nm, 13, "caps") + 26.0, 120.0)
+			UiStyle.slant(self, Rect2(x, yy, w, 24), Color(UiStyle.BLACK, 0.7), 0.3)
+			UiStyle.slant(self, Rect2(x, yy, 5, 24), col, 0.3)
+			UiStyle.text(self, Vector2(x + 13, yy + 17), nm, 13, col.lightened(0.3), "caps")
+			var f := clampf(float(st[1]) / float(st[2]), 0.0, 1.0)
+			draw_rect(Rect2(x + 10, yy + 21, (w - 16) * f, 2), col)
+			yy += 29.0
 
 
 func _draw_score(s: Rect2, vp: Vector2) -> void:
@@ -808,6 +836,75 @@ func _draw_threats(vp: Vector2) -> void:
 			var side := Vector2(-dir.y, dir.x) * 13.0
 			draw_colored_polygon(PackedVector2Array([tip, at + side, at - side]), col)
 			draw_polyline(PackedVector2Array([tip, at + side, at - side, tip]), Color(0, 0, 0, 0.6), 1.5, true)
+
+
+## Getaway gate: a plate under the minimap (distance, clock, streak and
+## its multiplier) and a marker on the gate itself, or an arrow at the
+## screen's edge pointing the way when it's out of view.
+func _draw_getaway(vp: Vector2) -> void:
+	if getaway == null or arena or not getaway.active or player == null:
+		return
+	var x1 := (minimap.position.x + minimap.size.x) if minimap else _safe.end.x
+	var y := (minimap.position.y + minimap.size.y + 10.0) if minimap else _safe.position.y + 180.0
+	var w := 214.0
+	var x := x1 - w
+	var pop := clampf(1.0 - getaway.pulse() / 0.6, 0.0, 1.0)
+	var bg := Color(Getaway.COL, 0.55 * pop) if pop > 0.0 else Color(UiStyle.BLACK, 0.85 if Settings.high_contrast_hud else 0.55)
+	UiStyle.slant(self, Rect2(x, y, w, 46), bg, 0.2)
+	UiStyle.slant(self, Rect2(x1 - 4, y, 4, 46), Getaway.COL, 0.2)
+	var m := getaway.multiplier()
+	var mt := "×%.2f" % m
+	var mw := UiStyle.text_width(mt, 18, "display")
+	UiStyle.text(self, Vector2(x + 12, y + 17), "GETAWAY  STREAK %d" % getaway.streak, 11, UiStyle.DIM, "caps")
+	UiStyle.text(self, Vector2(x1 - mw - 12, y + 19), mt, 18, UiStyle.WHITE if m <= 1.0 else Getaway.COL.lightened(0.3), "display")
+	if getaway.has_target():
+		var pp := player.global_position
+		var d := Vector2(getaway.target.x - pp.x, getaway.target.z - pp.z).length()
+		var tl := maxf(getaway.time_left, 0.0)
+		var low := tl < 8.0
+		var tcol := UiStyle.RED_HOT if low and fmod(Time.get_ticks_msec() / 1000.0 * 3.0, 1.0) < 0.5 else UiStyle.WHITE
+		UiStyle.text(self, Vector2(x + 12, y + 37), "%d m" % int(d), 15, UiStyle.WHITE, "display")
+		var tt := "%d.%d s" % [int(tl), int(fmod(tl, 1.0) * 10.0)]
+		var tw := UiStyle.text_width(tt, 15, "display")
+		UiStyle.text(self, Vector2(x1 - tw - 12, y + 37), tt, 15, tcol, "display")
+		var k := clampf(tl / maxf(getaway.limit, 0.1), 0.0, 1.0)
+		draw_rect(Rect2(x + 10, y + 41, w - 24, 2), Color(1, 1, 1, 0.12))
+		draw_rect(Rect2(x + 10, y + 41, (w - 24) * k, 2), UiStyle.RED_HOT if low else Getaway.COL)
+		_draw_gate_pointer(vp, d)
+	else:
+		UiStyle.text(self, Vector2(x + 12, y + 37), "NEXT GATE…", 13, UiStyle.DIM, "caps")
+
+
+func _draw_gate_pointer(vp: Vector2, d: float) -> void:
+	if game == null or game.camera == null or game.camera.cam == null:
+		return
+	var cam: Camera3D = game.camera.cam
+	var p: Vector3 = getaway.target + Vector3.UP * 4.0
+	var behind := cam.is_position_behind(p)
+	var sp := cam.unproject_position(p)
+	var ctr := vp * 0.5
+	var col := Getaway.COL.lightened(0.15)
+	if not behind and Rect2(Vector2(50, 50), vp - Vector2(100, 100)).has_point(sp):
+		var r := clampf(1400.0 / maxf(d, 1.0), 9.0, 18.0)
+		var dia := PackedVector2Array([sp + Vector2(0, -r), sp + Vector2(r, 0), sp + Vector2(0, r), sp + Vector2(-r, 0)])
+		draw_colored_polygon(dia, Color(col, 0.85))
+		draw_polyline(dia + PackedVector2Array([dia[0]]), Color(1, 1, 1, 0.9), 2.0, true)
+		var t := "%d m" % int(d)
+		var w := UiStyle.text_width(t, 13, "display")
+		UiStyle.text(self, sp + Vector2(-w * 0.5, r + 16), t, 13, UiStyle.WHITE, "display")
+		return
+	var dir := sp - ctr
+	if behind:
+		dir = -dir
+	if dir.length() < 1.0:
+		dir = Vector2(0, 1)
+	dir = dir.normalized()
+	var at := ctr + dir * Vector2(vp.x * 0.36, vp.y * 0.32)
+	var tip := at + dir * 22.0
+	var side := Vector2(-dir.y, dir.x) * 14.0
+	var tri := PackedVector2Array([tip, at + side, at + dir * 6.0, at - side])
+	draw_colored_polygon(tri, col)
+	draw_polyline(tri + PackedVector2Array([tri[0]]), Color(1, 1, 1, 0.8), 1.5, true)
 
 
 ## Drift gauge (no sound needed): an arc under the car whose length is the

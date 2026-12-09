@@ -54,6 +54,35 @@ const KICK_W := 6.0
 const KO_FALL := 5.0
 const KO_OFF_T := 3.0
 signal crashed_down(car: Car, at: Vector3)
+## Sudden death and the arena coming apart: HUD call-outs.
+signal alert(text: String, warn: bool)
+
+## Sky Arena: the disc's edge falls away in stages (each warned WARN_T s
+## ahead with the doomed band strobing red) so every fight comes to a head.
+const COLLAPSE_AT := [40.0, 62.0, 84.0, 106.0]
+const COLLAPSE_R := [27.0, 22.5, 18.0, 14.0]
+const WARN_T := 4.0
+## Rooftop Rumble: from SUDDEN_T the links are blown one at a time (never
+## one that would cut a roof off), every LINK_EVERY s.
+const SUDDEN_T := 70.0
+const LINK_EVERY := 16.0
+## Sudden death: every shove in the arena is this much harder.
+const SUDDEN_PUSH := 1.4
+var sudden_death := false
+var time_skip := 0.0           # captures (--arena-time=s): jump the clock at GO
+var sky_r := SKY_R
+var _stage := 0
+var _warned := -1
+var _next_link_t := 0.0
+var _link_parts := {}          # link index -> {"meshes": [[node, xf]], "shapes": [CollisionShape3D], "pieces": [index]}
+var _gone_links := {}          # link index -> true
+var _debris: Array = []        # [Node3D, velocity, spin axis, spin rate, age, keep (restore later)]
+var _sky_cs: CylinderShape3D
+var _sky_top_mat: ShaderMaterial
+var _sky_rim: MeshInstance3D
+var _sky_under: Node3D
+var _sky_wall: MeshInstance3D
+var powerups: ArenaPowerups
 
 var kind := Kind.SKY
 var layout: CityLayout
@@ -157,6 +186,7 @@ func _build_sky() -> void:
 	cs.shape = cyl
 	cs.position = at - Vector3.UP * SKY_H * 0.5
 	_body.add_child(cs)
+	_sky_cs = cyl
 	# Top: a disc with the arena markings (shader), then the hull under it.
 	var top := MeshInstance3D.new()
 	var tm := CylinderMesh.new()
@@ -166,9 +196,31 @@ func _build_sky() -> void:
 	tm.radial_segments = 48
 	tm.rings = 1
 	top.mesh = tm
-	top.material_override = _deck_mat(0, Vector2(SKY_R, SKY_R))
+	_sky_top_mat = _deck_mat(0, Vector2(SKY_R, SKY_R))
+	top.material_override = _sky_top_mat
 	top.position = at - Vector3.UP * SKY_H * 0.5
 	add_child(top)
+	# The side wall at the current edge (the top's own wall is cut away with
+	# the collapsed band).
+	_sky_wall = MeshInstance3D.new()
+	var wm := CylinderMesh.new()
+	wm.top_radius = 1.0
+	wm.bottom_radius = 1.0
+	wm.height = SKY_H
+	wm.radial_segments = 48
+	wm.rings = 1
+	wm.cap_top = false
+	wm.cap_bottom = false
+	_sky_wall.mesh = wm
+	_sky_wall.material_override = _metal(Color(0.17, 0.18, 0.2))
+	_sky_wall.position = top.position
+	_sky_wall.scale = Vector3(SKY_R, 1.0, SKY_R)
+	add_child(_sky_wall)
+	# Everything under the deck hangs from one pivot (scaled with the disc).
+	_sky_under = Node3D.new()
+	_sky_under.name = "Under"
+	_sky_under.position = at - Vector3.UP * SKY_H
+	add_child(_sky_under)
 	var hull := MeshInstance3D.new()
 	var hm := CylinderMesh.new()
 	hm.top_radius = SKY_R - 0.4
@@ -178,8 +230,8 @@ func _build_sky() -> void:
 	hm.rings = 1
 	hull.mesh = hm
 	hull.material_override = _metal(Color(0.16, 0.17, 0.19))
-	hull.position = at - Vector3.UP * (SKY_H + 6.5)
-	add_child(hull)
+	hull.position = -Vector3.UP * 6.5
+	_sky_under.add_child(hull)
 	# Glowing rim and thrusters (emissive only: no lights, cheap on phones).
 	var rim := MeshInstance3D.new()
 	var rm := TorusMesh.new()
@@ -192,6 +244,7 @@ func _build_sky() -> void:
 	rim.position = at - Vector3.UP * 0.9
 	rim.name = "Rim"
 	add_child(rim)
+	_sky_rim = rim
 	for k in 6:
 		var a := TAU * k / 6.0 + 0.3
 		var pod := MeshInstance3D.new()
@@ -202,8 +255,8 @@ func _build_sky() -> void:
 		pm.radial_segments = 12
 		pod.mesh = pm
 		pod.material_override = _metal(Color(0.24, 0.25, 0.28))
-		pod.position = at + Vector3(cos(a) * SKY_R * 0.62, -SKY_H - 4.0, sin(a) * SKY_R * 0.62)
-		add_child(pod)
+		pod.position = Vector3(cos(a) * SKY_R * 0.62, -4.0, sin(a) * SKY_R * 0.62)
+		_sky_under.add_child(pod)
 		var jet := MeshInstance3D.new()
 		var jm := CylinderMesh.new()
 		jm.top_radius = 1.4
@@ -213,15 +266,15 @@ func _build_sky() -> void:
 		jet.mesh = jm
 		jet.material_override = _glow(Color(0.35, 0.75, 1.0), 3.0, true)
 		jet.position = pod.position - Vector3.UP * 4.0
-		add_child(jet)
+		_sky_under.add_child(jet)
 	var core := MeshInstance3D.new()
 	var co := SphereMesh.new()
 	co.radius = 3.5
 	co.height = 5.0
 	core.mesh = co
 	core.material_override = _glow(Color(0.35, 0.75, 1.0), 4.0)
-	core.position = at - Vector3.UP * (SKY_H + 13.0)
-	add_child(core)
+	core.position = -Vector3.UP * 13.0
+	_sky_under.add_child(core)
 
 
 ## Rooftop Rumble on the city's own roofs: a cluster of 5-7 existing towers
@@ -458,11 +511,21 @@ func _build_rooftops() -> void:
 			w = 8.0
 		var bi := pieces.size()
 		var li := links.size()
+		var c0 := get_child_count()
+		var s0 := _body.get_child_count()
 		if style == "gap":
 			_gap_geometry(pa, pb, w, li)
 		else:
 			_link_geometry(pa, pb, w, style)
 			pieces[bi]["link"] = li
+		var parts := {"meshes": [], "shapes": [], "pieces": range(bi, pieces.size())}
+		for ci in range(c0, get_child_count()):
+			var n := get_child(ci) as Node3D
+			if n:
+				parts["meshes"].append([n, n.transform])
+		for ci in range(s0, _body.get_child_count()):
+			parts["shapes"].append(_body.get_child(ci))
+		_link_parts[li] = parts
 		links.append([idx[u[0]], idx[u[1]], bi, pa, pb, style, false])
 	# Jumps: up to two, from the higher roof, where there's no link already
 	# and the kicker's run-up is clear of the other links' ends.
@@ -1038,11 +1101,15 @@ render_mode cull_back;
 uniform int shape = 0;
 uniform vec2 half_size = vec2(30.0);
 uniform vec3 base = vec3(0.13, 0.135, 0.15);
+uniform float doom_r = 0.0;
 varying vec3 lp;
 varying vec3 ln;
 void vertex() { lp = VERTEX; ln = NORMAL; }
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 void fragment() {
+	if (shape == 0 && length(lp.xz) > half_size.x + 0.02) {
+		discard;
+	}
 	if (ln.y < 0.5) {
 		ALBEDO = vec3(0.17, 0.18, 0.2);
 		METALLIC = 0.5;
@@ -1088,6 +1155,12 @@ void fragment() {
 		} else if (abs(p.x) < 0.15 && fract(p.y / 4.0) < 0.5) {
 			col = vec3(0.8);
 		}
+		if (shape == 0 && doom_r > 0.0 && length(p) > doom_r) {
+			// The band that's about to fall: strobing red.
+			float pulse = 0.5 + 0.5 * sin(TIME * 14.0);
+			col = mix(col, vec3(1.0, 0.08, 0.04), 0.45 + 0.4 * pulse);
+			EMISSION = vec3(1.0, 0.1, 0.05) * pulse * 1.2;
+		}
 		ALBEDO = col;
 		ROUGHNESS = 0.82;
 	}
@@ -1101,6 +1174,8 @@ void fragment() {
 func piece_at(p: Vector3, inset := 0.0, slack := 3.0) -> int:
 	for i in pieces.size():
 		var pc: Dictionary = pieces[i]
+		if pc.get("gone", false):
+			continue
 		var xf: Transform3D = pc["xf"]
 		var half: Vector2 = pc["half"]
 		var lp := xf.affine_inverse() * p
@@ -1162,6 +1237,8 @@ func route(a: int, b: int) -> Array:
 		if c == b:
 			break
 		for li in links.size():
+			if _gone_links.has(li):
+				continue
 			var l: Array = links[li]
 			var di := decks.find(l[0])
 			var dj := decks.find(l[1])
@@ -1270,6 +1347,12 @@ func begin(p_player: Car, rivals: Array, seed := -1, player_bot := false) -> voi
 	time = 0.0
 	countdown = COUNTDOWN
 	running = true
+	_restore()
+	if powerups == null:
+		powerups = ArenaPowerups.new()
+		powerups.name = "Powerups"
+		add_child(powerups)
+		powerups.arena = self
 	var sl := slots()
 	for i in cars.size():
 		var c: Car = cars[i]
@@ -1286,6 +1369,7 @@ func begin(p_player: Car, rivals: Array, seed := -1, player_bot := false) -> voi
 			bots[c.get_instance_id()] = b
 			if c != player:
 				c.impact.connect(_on_bot_impact.bind(c))
+	powerups.begin(rng.randi())
 
 
 ## Parked: brakes on (under the 0.5 that means reverse) and the handbrake.
@@ -1344,8 +1428,14 @@ func _physics_process(dt: float) -> void:
 		countdown -= dt
 		for c: Car in cars:
 			_hold(c)
+		if countdown <= 0.0:
+			time += time_skip
 		return
 	time += dt
+	if running:
+		_hazards()
+	if powerups:
+		powerups.update(dt)
 	# Who's touching whom (a slow bulldozing push never fires an impact).
 	_touch_t -= dt
 	if _touch_t <= 0.0:
@@ -1465,7 +1555,7 @@ func _on_bot_impact(strength: float, _at: Vector3, _n: Vector3, other: Object, m
 		return
 	oc.last_hit_by = me
 	oc.set_meta("hit_t", time)
-	var weight := clampf(me.mass / maxf(oc.mass, 1.0), 0.6, 1.6) * float(me.spec.get("ram", 1.0))
+	var weight := clampf(me.mass / maxf(oc.mass, 1.0), 0.6, 1.6) * float(me.spec.get("ram", 1.0)) * shove_mult(me, oc)
 	var k := clampf((closing - 5.0) / 22.0, 0.0, 1.0)
 	oc.linear_velocity += to * closing * (0.2 + 0.18 * k) * weight + Vector3.UP * (0.8 + 2.0 * k)
 	oc.angular_velocity += Vector3(0.0, signf(pv.cross(to).y + 0.001) * (0.6 + 1.6 * k) * weight, 0.0)
@@ -1487,11 +1577,15 @@ func cleanup() -> void:
 	alive.clear()
 	bots.clear()
 	_fallen.clear()
+	if powerups:
+		powerups.clear()
+	_restore()
 
 
 ## Rival cars that fell more than a few seconds ago: gone (they've landed in
 ## the streets by then, the camera never goes back for them).
-func _process(_dt: float) -> void:
+func _process(dt: float) -> void:
+	_update_debris(dt)
 	for i in range(_fallen.size() - 1, -1, -1):
 		var f: Array = _fallen[i]
 		var c: Car = f[0]
@@ -1506,6 +1600,209 @@ func _process(_dt: float) -> void:
 			# It hit something far below (the street, a lower roof): a crash.
 			f.append(true)
 			crashed_down.emit(c, c.global_position)
+
+
+# ------------------------------------------------------------------ hazards
+
+## How hard a shove from `by` lands on `victim` right now: sudden death,
+## a SLAM charge (used up by this hit) and a SHIELD all count.
+func shove_mult(by: Car, victim: Car) -> float:
+	var m := SUDDEN_PUSH if sudden_death else 1.0
+	if powerups:
+		m *= powerups.on_shove(by, victim)
+	return m
+
+
+func _hazards() -> void:
+	if kind == Kind.SKY:
+		if _stage >= COLLAPSE_AT.size():
+			return
+		var t_fall: float = COLLAPSE_AT[_stage]
+		if time >= t_fall - WARN_T and _warned < _stage:
+			_warned = _stage
+			_sky_top_mat.set_shader_parameter("doom_r", COLLAPSE_R[_stage])
+			alert.emit("THE EDGE IS GOING  ·  GET TO THE MIDDLE", true)
+		if time >= t_fall:
+			_collapse_sky(_stage)
+			_stage += 1
+	else:
+		if time < SUDDEN_T - WARN_T:
+			return
+		if not sudden_death and _warned < 0:
+			_warned = 0
+			alert.emit("SUDDEN DEATH IN %d  ·  THE BRIDGES ARE RIGGED" % int(WARN_T), true)
+		if time >= SUDDEN_T and not sudden_death:
+			sudden_death = true
+			_next_link_t = time
+			alert.emit("SUDDEN DEATH  ·  HITS ×%.1f" % SUDDEN_PUSH, false)
+		if sudden_death and time >= _next_link_t:
+			_next_link_t = time + LINK_EVERY
+			_blow_link()
+
+
+## The band outside COLLAPSE_R[stage] drops off the disc: collision, deck,
+## wall, rim and underside all shrink, and the band falls away in pieces.
+## Sky: the radius the edge is about to fall back to (0 when no warning).
+func doom_r() -> float:
+	if kind != Kind.SKY or _stage >= COLLAPSE_AT.size() or _warned < _stage:
+		return 0.0
+	return float(COLLAPSE_R[_stage])
+
+
+func _collapse_sky(stage: int) -> void:
+	var r0 := sky_r
+	var r1: float = COLLAPSE_R[stage]
+	sky_r = r1
+	if not sudden_death:
+		sudden_death = true
+	_set_sky_radius(r1)
+	pieces[0]["half"] = Vector2(r1, r1)
+	alert.emit("THE EDGE FELL  ·  %d m ACROSS" % int(r1 * 2.0) if stage < COLLAPSE_AT.size() - 1 else "LAST STAND  ·  %d m ACROSS" % int(r1 * 2.0), false)
+	# The band in pieces: slabs of deck (hazard-striped edge side up) that
+	# tip and drop away.
+	var n := 22
+	var deck := _metal(Color(0.15, 0.155, 0.17))
+	var stripe := _glow(Color(1.0, 0.55, 0.06), 1.6)
+	for i in n:
+		var a := TAU * (i + rng.randf() * 0.4) / n
+		var rr := (r0 + r1) * 0.5
+		var w := (r0 - r1)
+		var arc := TAU * rr / n * 0.92
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(w, SKY_H, arc)
+		mi.mesh = bm
+		mi.material_override = deck if i % 3 else stripe
+		add_child(mi)
+		var dir := Vector3(cos(a), 0.0, sin(a))
+		mi.global_transform = Transform3D(Basis(Vector3.UP, -a), centre + dir * rr - Vector3.UP * SKY_H * 0.5)
+		var axis := Vector3(-dir.z, 0.0, dir.x)
+		_debris.append([mi, dir * rng.randf_range(1.0, 4.0) + Vector3.UP * rng.randf_range(-1.0, 1.5), axis, rng.randf_range(0.6, 1.8), 0.0, false])
+
+
+func _set_sky_radius(r: float) -> void:
+	if _sky_cs == null:
+		return
+	_sky_cs.radius = r
+	_sky_top_mat.set_shader_parameter("half_size", Vector2(r, r))
+	_sky_top_mat.set_shader_parameter("doom_r", 0.0)
+	_sky_wall.scale = Vector3(r, 1.0, r)
+	_sky_wall.visible = r < SKY_R - 0.1
+	var rm := _sky_rim.mesh as TorusMesh
+	rm.inner_radius = r - 0.35
+	rm.outer_radius = r + 0.25
+	var k := r / SKY_R
+	_sky_under.scale = Vector3(k, k, k)
+
+
+## Roofs with a car on them (the fight has to stay reachable).
+func occupied_decks() -> Array:
+	var occ: Array = []
+	for c: Car in alive:
+		if is_instance_valid(c):
+			var d := deck_of(c.global_position)
+			if not d in occ:
+				occ.append(d)
+	return occ
+
+
+## Blows a link whose loss still leaves every roof with a car on it
+## reachable from the others (empty roofs can be cut off), the busiest
+## first: it's where the fight is.
+func _blow_link() -> void:
+	var best := -1
+	var best_n := -1
+	var occ := occupied_decks()
+	for li in _link_parts.keys():
+		if _gone_links.has(li):
+			continue
+		_gone_links[li] = true
+		var ok := true
+		for a in occ:
+			for b in occ:
+				if a != b and route(a, b).is_empty():
+					ok = false
+					break
+			if not ok:
+				break
+		_gone_links.erase(li)
+		if not ok:
+			continue
+		var n := 0
+		for c: Car in alive:
+			if is_instance_valid(c) and int(_link_parts[li]["pieces"].find(piece_at(c.global_position))) >= 0:
+				n += 1
+		var l: Array = links[li]
+		var mid := ((l[3] as Vector3) + (l[4] as Vector3)) * 0.5
+		var near := 0
+		for c: Car in alive:
+			if is_instance_valid(c) and c.global_position.distance_to(mid) < 30.0:
+				near += 1
+		var sc := n * 10 + near
+		if sc > best_n:
+			best_n = sc
+			best = li
+	if best < 0:
+		return
+	_gone_links[best] = true
+	var parts: Dictionary = _link_parts[best]
+	for pi in parts["pieces"]:
+		pieces[pi]["gone"] = true
+	for cs: CollisionShape3D in parts["shapes"]:
+		cs.set_deferred("disabled", true)
+	for m in parts["meshes"]:
+		var node: Node3D = m[0]
+		_debris.append([node, Vector3(rng.randf_range(-1, 1), rng.randf_range(-0.5, 1.5), rng.randf_range(-1, 1)),
+			Vector3(rng.randf_range(-1, 1), 0.0, rng.randf_range(-1, 1)).normalized(), rng.randf_range(0.2, 0.8), 0.0, true])
+	var l2: Array = links[best]
+	alert.emit("BRIDGE DOWN", false)
+	crashed_down.emit(null, ((l2[3] as Vector3) + (l2[4] as Vector3)) * 0.5)
+
+
+func _update_debris(dt: float) -> void:
+	for i in range(_debris.size() - 1, -1, -1):
+		var d: Array = _debris[i]
+		var n: Node3D = d[0]
+		d[4] += dt
+		if not is_instance_valid(n):
+			_debris.remove_at(i)
+			continue
+		d[1] += Vector3.DOWN * 16.0 * dt
+		n.global_position += (d[1] as Vector3) * dt
+		if (d[2] as Vector3).length() > 0.1:
+			n.global_basis = Basis((d[2] as Vector3).normalized(), float(d[3]) * dt) * n.global_basis
+		if d[4] > 5.0:
+			if d[5]:
+				n.visible = false
+			else:
+				n.queue_free()
+			_debris.remove_at(i)
+
+
+## Everything back as built (a new battle in a kept arena).
+func _restore() -> void:
+	sudden_death = false
+	_stage = 0
+	_warned = -1
+	sky_r = SKY_R
+	for d in _debris:
+		if is_instance_valid(d[0]) and not d[5]:
+			(d[0] as Node).queue_free()
+	_debris.clear()
+	if kind == Kind.SKY and not pieces.is_empty():
+		pieces[0]["half"] = Vector2(SKY_R, SKY_R)
+		_set_sky_radius(SKY_R)
+	for li in _gone_links.keys():
+		var parts: Dictionary = _link_parts[li]
+		for pi in parts["pieces"]:
+			pieces[pi].erase("gone")
+		for cs: CollisionShape3D in parts["shapes"]:
+			cs.disabled = false
+		for m in parts["meshes"]:
+			var node: Node3D = m[0]
+			node.transform = m[1]
+			node.visible = true
+	_gone_links.clear()
 
 
 ## A rival's brain: who to hit, how to get there, and not driving off.
@@ -1626,6 +1923,19 @@ class Bot:
 					vel = Vector3.ZERO
 			else:
 				_wp_exit = Vector3.INF
+		# A power-up crate close by (and nearer than the fight): grab it first.
+		if aim == tp and arena.powerups and arena.powerups.status(car).is_empty():
+			var cr := arena.powerups.nearest(pos, 24.0)
+			if cr != Vector3.INF and cr.distance_to(pos) < tp.distance_to(pos) * 0.85:
+				aim = cr
+				vel = Vector3.ZERO
+		# Sky: the band that's about to fall – get in off it.
+		var doom := arena.doom_r()
+		if doom > 0.0:
+			var off_c := Vector2(pos.x - arena.centre.x, pos.z - arena.centre.z).length()
+			if off_c > doom - 2.5:
+				aim = arena.centre
+				vel = Vector3.ZERO
 		drv.direct_target = aim
 		drv.direct_vel = vel
 		# Only as fast as the deck ahead lets us stop (the bold ones cut it fine).
@@ -1715,6 +2025,12 @@ class Bot:
 				d *= 0.85
 			if not arena.on_surface(c.global_position, 6.0):
 				d *= 0.7
+			# Rooftops: nobody chases a car on a roof there's no way to.
+			if arena.kind == Kind.ROOFTOPS and not arena._gone_links.is_empty():
+				var md := arena.deck_of(pos)
+				var td := arena.deck_of(c.global_position)
+				if md != td and arena.route(md, td).is_empty():
+					continue
 			# Spread out: a car already being hunted by two others is less appealing.
 			var hunters := 0
 			for b: Bot in arena.bots.values():

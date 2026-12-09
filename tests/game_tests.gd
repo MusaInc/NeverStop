@@ -991,6 +991,60 @@ func test_2c_repairs_and_battle_kit() -> void:
 	game.args.erase("bot")
 
 
+## Getaway gates: one appears a few seconds in, 320–650 m away on a road,
+## with a clock; making it raises the streak and its score multiplier,
+## every fourth shakes the heat down a level, and running out of time
+## loses the streak (the chase goes on, a new gate comes).
+func test_2j_getaway_gates() -> void:
+	game.args["seed"] = "5"
+	await _start(3, true)
+	var g: Getaway = game.getaway
+	var p: Car = game.player
+	check(g.active and not g.has_target(), "getaway running, first gate after the intro")
+	await _frames(int(60 * (Getaway.FIRST_AFTER + 1.0)))
+	check(g.has_target(), "a gate appears")
+	if not g.has_target():
+		game.args.erase("seed")
+		return
+	var d := Vector2(g.target.x - p.global_position.x, g.target.z - p.global_position.z).length()
+	note("first gate %.0f m away, %.0f s on the clock" % [d, g.limit])
+	check(d > Getaway.DIST.x - 60.0 and d < Getaway.DIST.y + 60.0, "gate at a sensible distance (%.0f m)" % d)
+	check(g.limit > 15.0 and g.limit < 60.0, "clock fits the distance (%.0f s)" % g.limit)
+	# Award scaling: x1 before any gate.
+	var s0: float = game.score.score
+	game.score.chain = 1.0
+	game.score.award("TEST", 1000.0, false)
+	check(absf(game.score.score - s0 - 1000.0) < 1.0, "no multiplier before a gate")
+	var heat0: int = game.director.heat
+	for i in 4:
+		game.bot = null
+		p.place(Transform3D(Basis(), g.target + Vector3.UP * 0.6))
+		await _frames(6)
+		check(g.streak == i + 1, "gate %d made (streak %d)" % [i + 1, g.streak])
+		await _frames(int(60 * (Getaway.NEXT_AFTER + 1.0)))
+		check(g.has_target(), "the next gate appears")
+		if not g.has_target():
+			break
+	note("multiplier %.2f, heat %d -> %d, drops %d" % [g.multiplier(), heat0, game.director.heat, g.heat_drops])
+	check(absf(g.multiplier() - 2.0) < 0.01, "four gates: x2.0")
+	check(g.heat_drops == 1, "the fourth gate shakes the heat")
+	check(game.director.heat < heat0 or heat0 == 1, "heat went down (%d -> %d)" % [heat0, game.director.heat])
+	s0 = game.score.score
+	game.score.chain = 1.0
+	game.score.award("TEST", 1000.0, false)
+	check(absf(game.score.score - s0 - 2000.0) < 1.5, "skill points doubled at x2.0 (%.0f)" % (game.score.score - s0))
+	check(game.score.checkpoints == 4 and game.score.best_streak == 4, "score keeps the count for the results")
+	# Let the clock run out.
+	g.time_left = 0.05
+	await _frames(10)
+	check(g.streak == 0 and g.misses == 1 and not g.has_target(), "missed: streak lost")
+	check(absf(g.multiplier() - 1.0) < 0.01, "multiplier back to x1")
+	await _frames(int(60 * (Getaway.AFTER_MISS + 1.0)))
+	check(g.has_target(), "a new gate after a miss")
+	game.args.erase("seed")
+	game.args.erase("bot")
+
+
 ## Battle arenas (Sky Arena / Rooftop Rumble): the arena is built where it
 ## should be, every start slot and ramp is drivable, the rooftop decks are
 ## all connected, ten cars fight, cars that go over get knocked out (with
@@ -1079,6 +1133,109 @@ func test_9c_battle_arenas() -> void:
 	await _frames(240)
 	check(game.civilians.active_cars().size() > 0, "civilians back after a battle")
 	check(game.director.active, "police back after a battle")
+
+
+## Battle hazards and power-ups: the Sky disc's edge is warned and then
+## falls (collision, KO line and look shrink with it), rooftop sudden death
+## blows links without ever cutting a roof off, crates appear and work
+## (SLAM doubles the next hit and is used up, SHIELD softens hits), and a
+## rematch puts the arena back as built.
+func test_9f_battle_hazards() -> void:
+	game.args["seed"] = "9"
+	game.mode = "sky"
+	await _start(1, true)
+	var ar: Arena = game.arena
+	check(ar != null and ar.sky_r == Arena.SKY_R, "sky: full size at the start")
+	await _frames(int(60 * (Arena.COUNTDOWN + 0.2)))
+	ar.time = Arena.COLLAPSE_AT[0] - Arena.WARN_T - 0.1
+	await _frames(12)
+	check(ar.doom_r() == Arena.COLLAPSE_R[0], "sky: the falling band is warned (%.1f)" % ar.doom_r())
+	ar.time = Arena.COLLAPSE_AT[0] - 0.05
+	await _frames(12)
+	note("sky: radius %.1f, cars left %d" % [ar.sky_r, ar.alive.size()])
+	check(ar.sky_r == Arena.COLLAPSE_R[0] and ar.sudden_death, "sky: the edge fell, sudden death")
+	var out_pt := ar.centre + Vector3(Arena.COLLAPSE_R[0] + 2.0, 0.0, 0.0)
+	check(not ar.on_surface(out_pt), "sky: the fallen band is no floor any more")
+	var sp: PhysicsDirectSpaceState3D = game.get_world_3d().direct_space_state
+	var q := PhysicsRayQueryParameters3D.create(out_pt + Vector3.UP * 3.0, out_pt - Vector3.UP * 6.0, Car.RAY_MASK)
+	check(sp.intersect_ray(q).is_empty(), "sky: no collision left where it fell")
+	# Crates.
+	var pu: ArenaPowerups = ar.powerups
+	var waited := 0
+	while pu.live.is_empty() and waited < 60 * 25:
+		await _frames(30)
+		waited += 30
+	check(not pu.live.is_empty(), "crates appear")
+	if not pu.live.is_empty():
+		var cr: Dictionary = pu.live[0]
+		var kind := str(cr["kind"])
+		game.player.place(Transform3D(Basis(), (cr["pos"] as Vector3) + Vector3.UP * 0.6))
+		await _frames(6)
+		check(pu.left(game.player, kind) > 0.0, "player picked up a %s crate" % kind)
+	var rival: Car = null
+	for c in ar.alive:
+		if c != game.player:
+			rival = c
+			break
+	if rival:
+		pu._give(game.player, "slam")
+		check(absf(ar.shove_mult(game.player, rival) - ArenaPowerups.SLAM_MULT * Arena.SUDDEN_PUSH) < 0.01, "SLAM: the next hit is ×2.2 (on top of sudden death)")
+		check(pu.left(game.player, "slam") == 0.0, "SLAM is used up")
+		pu._give(rival, "shield")
+		check(ar.shove_mult(game.player, rival) < 0.5, "SHIELD softens the hit")
+	game.quit_to_menu()
+	await _frames(5)
+	game.mode = "sky"
+	await _start(1, true)
+	ar = game.arena
+	check(ar.sky_r == Arena.SKY_R and ar.on_surface(out_pt) and not ar.sudden_death, "sky: rematch restores the disc")
+	check(ar.powerups.live.is_empty(), "no crates left over")
+	game.quit_to_menu()
+	await _frames(5)
+	# Rooftops: sudden death.
+	game.mode = "rooftops"
+	await _start(1, true)
+	ar = game.arena
+	await _frames(int(60 * (Arena.COUNTDOWN + 0.2)))
+	var n_links := ar.links.size()
+	ar.time = Arena.SUDDEN_T - 0.05
+	await _frames(12)
+	check(ar.sudden_death, "rooftops: sudden death")
+	note("rooftops: %d links, %d blown" % [n_links, ar._gone_links.size()])
+	# Late in a fight: three cars left, two of them on the same roof.
+	var keep: Array = [game.player]
+	for c in ar.alive.duplicate():
+		if c != game.player and keep.size() < 3:
+			keep.append(c)
+		elif c != game.player:
+			ar._knock_out(c)
+	var d0: Transform3D = ar.pieces[ar.decks[0]]["xf"]
+	(keep[1] as Car).place(Transform3D(Basis(), d0.origin + Vector3.UP * 0.8))
+	await _frames(3)
+	for i in 6:
+		ar._blow_link()
+	var ok := true
+	var occ := ar.occupied_decks()
+	for a in occ:
+		for b in occ:
+			if a != b and ar.route(a, b).is_empty():
+				ok = false
+	check(ok, "rooftops: every roof with a car on it still reachable after %d links blown (%d roofs occupied)" % [ar._gone_links.size(), occ.size()])
+	check(ar._gone_links.size() >= 1, "rooftops: links do get blown")
+	for li in ar._gone_links:
+		var l: Array = ar.links[li]
+		var mid := ((l[3] as Vector3) + (l[4] as Vector3)) * 0.5
+		check(not ar.on_surface(mid) or ar.piece_at(mid) in ar.decks, "rooftops: blown link %d is no floor" % li)
+	game.quit_to_menu()
+	await _frames(5)
+	game.mode = "rooftops"
+	await _start(1, true)
+	ar = game.arena
+	check(ar._gone_links.is_empty() and not ar.sudden_death, "rooftops: rematch rebuilds the bridges")
+	game.quit_to_menu()
+	await _frames(5)
+	game.args.erase("seed")
+	game.args.erase("bot")
 
 
 ## Harbour Point: the Harbour Wheel's pier is reached from the esplanade

@@ -1228,6 +1228,7 @@ func show_results(r: Dictionary) -> void:
 			["Top speed", func(k): return "%d km/h" % int(r["top_speed"] * 3.6 * k)],
 			["Highest heat", func(k): return str(maxi(1, int(round(r["max_heat"] * k))))],
 			["Contracts finished", func(k): return str(int(r.get("contracts", 0) * k))],
+			["Getaway gates  ·  best streak", func(k): return "%d  ·  x%d" % [int(r.get("checkpoints", 0) * k), int(r.get("best_streak", 0) * k)]],
 		]
 	var i := 0
 	for row in rows:
@@ -1496,7 +1497,9 @@ func _build_help() -> void:
 			"You're only busted when you're boxed in and stopped. Keep moving.",
 			"Panels dent and fall off and the car gets slower. Drive through a green beacon to fix everything.",
 			"Near misses, drifts, air, flat-out runs and wrecked cops build your CHAIN multiplier.",
+			"Race the clock to each red GETAWAY gate: every one you make adds ×0.25 to all your points (up to ×2.5), and every fourth shakes the heat down a level.",
 			"Contracts pay extra cash. Every point is career XP: rank up for cash bonuses.",
+			"Battles: last car on the arena wins. Grab crates: SLAM (next hit ×2), SHIELD, BOOST. The Sky Arena's edge falls away as the fight goes on; on the rooftops the bridges get blown in sudden death.",
 			"Spend cash in the GARAGE on cars, upgrades and paint, and in the WORKSHOP on battle kit."]:
 		var hb2 := HBoxContainer.new()
 		hb2.add_theme_constant_override("separation", 10)

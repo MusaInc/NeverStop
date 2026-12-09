@@ -37,6 +37,10 @@ var _fast_run := 0.0
 var _last_pos := Vector3.INF
 var _close := {}                    # instance id -> closest gap seen while passing
 var running := false
+## Pursuit getaway streak: skill points are multiplied by its multiplier.
+var getaway: Getaway
+var checkpoints := 0
+var best_streak := 0
 
 
 func begin() -> void:
@@ -53,6 +57,8 @@ func begin() -> void:
 	max_heat = 1
 	police_wrecked = 0
 	roadblocks = 0
+	checkpoints = 0
+	best_streak = 0
 	_drift_run = 0.0
 	_fast_run = 0.0
 	_last_pos = player.global_position
@@ -61,7 +67,7 @@ func begin() -> void:
 
 
 func award(label: String, pts: float, extends_chain := true) -> void:
-	var p := int(round(pts * chain))
+	var p := int(round(pts * chain * (getaway.multiplier() if getaway and getaway.active else 1.0)))
 	score += p
 	if extends_chain:
 		chain = minf(8.0, chain + 0.5) if chain_t > 0.0 else maxf(chain, 1.5)
@@ -208,4 +214,5 @@ func summary() -> Dictionary:
 		"score": int(score), "time": time, "distance": distance, "near_misses": near_misses,
 		"police_wrecked": police_wrecked, "max_heat": max_heat, "roadblocks": roadblocks,
 		"drift_time": drift_time, "air_time": air_time, "top_speed": top_speed, "currency": currency(),
+		"checkpoints": checkpoints, "best_streak": best_streak,
 	}
