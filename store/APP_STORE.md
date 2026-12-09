@@ -1,6 +1,6 @@
-# NEVER STOP: App Store submission pack (first public release, 3.1.1)
+# NEVER STOP: App Store submission pack (first public release, 3.1.2)
 
-Rewritten for the 3.1.1 release candidate (2026-12-09) and checked against the
+Rewritten for the 3.1.2 release candidate (2026-12-09) and checked against the
 code and menus of that build. The machine-readable copy of the text fields is
 `store/listing.json`; `tools/appstore/listing.py` (run by the **App Store
 listing** workflow) writes them into App Store Connect as a **draft**. It never
@@ -13,7 +13,7 @@ submits. Items marked **OWNER** need your decision or your attestation.
 | App name (ASC record) | NEVER STOP: Pursuit (plain "NEVER STOP" was taken) |
 | Subtitle (30/30) | Outrun the whole city's police |
 | Bundle ID / ASC app id | com.musastudios.neverstop / 6831805637 |
-| Version | 3.1.1 (the first App Store version; the record's "1.0" is renamed by the listing tool) |
+| Version | 3.1.2 (the first App Store version; the record's "1.0" is renamed by the listing tool) |
 | SKU | neverstop-ios |
 | Primary / secondary category | Games → Racing / Games → Action |
 | Price | Free (owner decision 20 Nov 2026). No in-app purchases, no ads. **OWNER**: set "Free" in Pricing and Availability |
@@ -31,7 +31,7 @@ pursuit that plans ahead. No ads, no purchases, fully offline.
 ## Description
 
 `store/description.txt` (≈2,360 characters). Every feature it lists is in
-3.1.1: ten cars, six heat levels, five districts plus Skyport Island, rain,
+3.1.2: ten cars, six heat levels, five districts plus Skyport Island, rain,
 Sky Arena and Rooftop Rumble, 22 challenges, 11 ranks, daily streak, Workshop
 kit, controller support, offline.
 
@@ -54,7 +54,7 @@ and phone (Apple requires them; not stored in the repo).
 
 ## App Privacy (nutrition label): **OWNER** to answer in ASC
 
-**Data Not Collected.** Verified in the 3.1.1 code: no HTTP or socket use in
+**Data Not Collected.** Verified in the 3.1.2 code: no HTTP or socket use in
 the public build (online Last Car Standing is compiled in but unreachable,
 `Game.ONLINE_PUBLIC = false`), no analytics, advertising, crash reporting or
 third-party SDKs. Progress and settings stay on the device
@@ -94,7 +94,7 @@ submissions until the new questionnaire is answered.
 ## Screenshots
 
 Campaign: `store/campaign.json` + `tools/store_campaign_shots.sh` (genuine
-renders of the 3.1.1 build at the exact store sizes, native 3D resolution) +
+renders of the 3.1.2 build at the exact store sizes, native 3D resolution) +
 `tools/store_campaign.py` (headline, red slash, NS logo over a dark vignette;
 the game frame itself is never retouched).
 

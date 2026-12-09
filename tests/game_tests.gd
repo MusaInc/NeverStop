@@ -1018,6 +1018,8 @@ func test_2j_getaway_gates() -> void:
 	var heat0: int = game.director.heat
 	for i in 4:
 		game.bot = null
+		if i == 3:
+			heat0 = game.director.heat   # (the heat climbs on its own meanwhile)
 		p.place(Transform3D(Basis(), g.target + Vector3.UP * 0.6))
 		await _frames(6)
 		check(g.streak == i + 1, "gate %d made (streak %d)" % [i + 1, g.streak])
@@ -1114,10 +1116,11 @@ func test_9c_battle_arenas() -> void:
 			for c: Car in ar.alive:
 				if is_instance_valid(c) and c.global_position.y < ar.floor_y - Arena.KO_DROP - 3.0:
 					check(false, "%s: %s fell without being knocked out" % [m, c.name])
+		# (Knockouts credited to whoever pushed: fallen cars are freed, so
+		# count the credits, not the cars.)
 		var credited := 0
-		for c in ar.out_order:
-			if is_instance_valid(c) and c.last_hit_by:
-				credited += 1
+		for v in ar.kos.values():
+			credited += int(v)
 		note("%s: %d out in %.0f s (%d with a pusher), player %s" % [m, ar.out_order.size(), ar.time, credited,
 			"out" if game.state == game.State.BUSTED else "in"])
 		check(ar.out_order.size() >= 3, "%s: cars get knocked off (%d)" % [m, ar.out_order.size()])

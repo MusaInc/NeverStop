@@ -137,6 +137,8 @@ func start(p_heat := 1) -> void:
 		time = HEAT_AT[-1] + (p_heat - HEAT_AT.size()) * HEAT_STEP_AFTER
 	heat = p_heat
 	heat_bonus = 0.0
+	_gate_guarded = Vector3.INF
+	gate_guards = 0
 	bust = 0.0
 	busted_flag = false
 	_spawn_t = 0.3
@@ -280,6 +282,7 @@ func _physics_process(dt: float) -> void:
 	Prof.end("dir_tiers")
 	Prof.begin("dir_rest")
 	_roadblocks_update(dt)
+	_gate_guard_update()
 	_heli_update()
 	_bust_update(dt, pp)
 	_cleanup(pp)
@@ -1393,29 +1396,61 @@ func _roadblocks_update(dt: float) -> void:
 	roadblocks = keep
 
 
+## The getaway gate (Getaway): the police read it as where you're going.
+var getaway: Getaway
+var _gate_guarded := Vector3.INF
+var gate_guards := 0
+
+
+## Gate guard: once you've a streak going and close on the gate, a
+## roadblock goes up on its approach (out of sight, announced like any
+## other): the gates get harder to make the better you're doing.
+func _gate_guard_update() -> void:
+	if getaway == null or not getaway.has_target() or getaway.streak < 1:
+		return
+	if _gate_guarded == getaway.target:
+		return
+	var g := getaway.target
+	var d := Vector2(g.x - player.global_position.x, g.z - player.global_position.z).length()
+	if d > 340.0 or d < 170.0:
+		return
+	_gate_guarded = g   # (one try per gate)
+	if rng.randf() > (0.5 if heat <= 1 else 0.8):
+		return
+	var to_p := player.global_position - g
+	to_p.y = 0.0
+	if _spawn_roadblock(g + to_p.normalized() * 30.0):
+		gate_guards += 1
+		radio.emit("All units: cover the suspect's exit point!")
+
+
 ## A roadblock across a straight stretch of the predicted route, 200-300 m
 ## ahead and out of sight – announced to the player as soon as it's placed.
-func _spawn_roadblock() -> void:
+## `at`: somewhere else (a getaway gate's approach).
+func _spawn_roadblock(at := Vector3.INF) -> bool:
 	# (Any reason it can't go here: try again in a few seconds.)
-	var retry := func(): _rb_t = 3.0
-	if intercept_point == Vector3.INF or physical_count() + 3 > max_cars + 2:
+	var retry := func():
+		if at == Vector3.INF:
+			_rb_t = 3.0
+	var want := at if at != Vector3.INF else intercept_point
+	if want == Vector3.INF or physical_count() + 3 > max_cars + 2:
 		retry.call()
-		return
-	var near := net.nearest(intercept_point, Vector3.ZERO, 40.0, -1, true)
+		return false
+	var near := net.nearest(want, Vector3.ZERO, 40.0, -1, true)
 	if near.is_empty():
 		retry.call()
-		return
+		return false
 	var lane: int = near["lane"]
 	var s: float = near["s"]
 	var p := net.lane_point(lane, s)
-	if p.distance_to(player.global_position) < 150.0 or _visible(p + Vector3.UP):
+	if p.distance_to(player.global_position) < (120.0 if at != Vector3.INF else 150.0) or _visible(p + Vector3.UP):
 		retry.call()
-		return
+		return false
 	var dir := net.lane_dir(lane, s)
 	# Is it straight here? (a roadblock round a blind bend would be unfair)
 	if net.lane_dir(lane, s - 25.0).dot(dir) < 0.92:
 		retry.call()
-		return
+		return false
 	# Centre it on the road, not the lane: the lane is offset from the middle.
 	var right0 := Vector3(-dir.z, 0.0, dir.x)
 	var other := net.nearest(p - right0 * 6.0, -dir, 9.0, lane, true)
@@ -1437,11 +1472,11 @@ func _spawn_roadblock() -> void:
 		u.role = "blocker"
 		u.state = "roadblock"
 		u.block_dir = dir
-		var at := p + right * float(slots[i]) * 1.1 + Vector3.UP * 0.4
+		var spot := p + right * float(slots[i]) * 1.1 + Vector3.UP * 0.4
 		var car := _take_car(kind)
 		u.car = car
 		var yaw_dir := right if i % 2 == 0 else -right
-		car.place(Transform3D(Basis.looking_at(yaw_dir.rotated(Vector3.UP, rng.randf_range(-0.3, 0.3)), Vector3.UP), at))
+		car.place(Transform3D(Basis.looking_at(yaw_dir.rotated(Vector3.UP, rng.randf_range(-0.3, 0.3)), Vector3.UP), spot))
 		car.reset_damage()
 		u.visual = car.visual as CarVisual
 		u.visual.reset_dents()
@@ -1461,7 +1496,9 @@ func _spawn_roadblock() -> void:
 		rb["spikes"] = sp
 	roadblocks.append(rb)
 	roadblock_spawned.emit(p)
-	radio.emit("Roadblock set up on the suspect's route!")
+	if at == Vector3.INF:
+		radio.emit("Roadblock set up on the suspect's route!")
+	return true
 
 
 # ---------------------------------------------------------------- helicopter

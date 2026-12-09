@@ -1,3 +1,24 @@
+# Status: 2026-12-10 (AI + Rooftop Rumble map pass, 3.1.2, branch `pursuit-pass`)
+
+Owner: "improve ai in both modes too and then push testflight", then "rooftop rumble map needs much better upgrade wider platforms more player interconnecting buildings".
+
+- **Police plan around the getaway gate** (`AmbushPlanner._predict`, `PursuitDirector._gate_guard_update`).
+  - Route prediction weights each branch toward the active gate (up to ×2.8, gate within 750 m), so ambushes and roadblocks are staged on the way you're actually going.
+  - Once you have a streak, a gate may get a roadblock on its approach. It is set up 170–340 m out and out of sight, 50 % of the time at heat 1 and 80 % from heat 2, and is announced like any roadblock. `_spawn_roadblock(at)` takes a position now.
+- **Battle bots** (`Arena.Bot`, A/B with `ARENA_OLD_BOTS=1`):
+  - They hit toward the drop. A bot on the drop side of a target near an edge swings round to the inside first, and from the inside drives the target out (`Arena.edge_out`).
+  - They read charges: an attacker lined up and closing fast near a drop (anywhere if it holds SLAM) gets sidestepped toward the middle. One judgement per charge, skill 0.25–0.6 per bot.
+  - Targets: cars near an edge, on their backs or without a shield are preferred, and edges count more while the bot holds SLAM.
+  - Sudden death makes bots more aggressive and quicker to react.
+  - Link warning: a rooftop link strobes red for 3 s before it is blown ("BRIDGE GOING").
+  - Measured (3 runs each, same map): knockout pace is the same within noise. Nearly every KO is a push by a rival (the test's old "with a pusher" count missed freed cars and read ~25 %; it now counts credits).
+- **Rooftop Rumble map**:
+  - Every battle roof gets a steel apron deck out over the street, up to 8 m a side wherever the air is clear. Neighbouring aprons never overlap, and there are brackets back to the walls.
+  - Links are wider: bridge 8 → 11 m, road 9 → 12, ramp 7 → 10, narrow 4.4 → 6, jump-road 8 → 11.
+  - Clusters of up to 9 towers. Links can be up to 115 m (was 90). Clusters with loops score higher. A blocked link slides sideways along both roof edges to a free spot.
+  - Current city: 7 towers, 7 links (one loop), heights 129–194 m. Before: 5–6 towers, a chain. Render: `screenshots/roof_new_sheet.png`.
+- Version 3.1.2.
+
 # Status: 2026-12-09 (both modes pass, branch `pursuit-pass`)
 
 Owner: "make big improvements to both game modes".

@@ -132,6 +132,13 @@ func _predict() -> void:
 	var d0 := maxf(0.0, net.node_s[n0] - director._player_s)
 	var heading := _dir_after(n0)
 	var lean := player.steer
+	# A getaway gate on the clock is where they're going: routes toward it
+	# are likelier (the police plan around it).
+	var gate := Vector3.INF
+	if director.getaway and director.getaway.has_target():
+		gate = director.getaway.target
+		if gate.distance_to(player.global_position) > 750.0:
+			gate = Vector3.INF
 	# Best-first: always extend the likeliest partial route, so the routes
 	# found are the likeliest ones (a depth-first walk ran down whichever
 	# branch it pushed last and often never finished straight-on).
@@ -171,6 +178,12 @@ func _predict() -> void:
 			var side := hd.cross(dir).y   # > 0: the branch goes left
 			if absf(lean) > 0.25 and side * -signf(lean) > 0.2:
 				w *= 2.2
+			if gate != Vector3.INF:
+				var np := net.lane_point(net.node_lane[v], net.node_s[v])
+				var tg := gate - np
+				tg.y = 0.0
+				if tg.length() > 1.0:
+					w *= 1.0 + 1.8 * maxf(0.0, dir.dot(tg.normalized()))
 			ws.append(w)
 			total += w
 		if total <= 0.0:

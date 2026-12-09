@@ -279,6 +279,7 @@ func _ready() -> void:
 		if hud and state == State.PLAYING:
 			hud.notice("GETAWAY GATE  ·  MAKE IT IN %d s" % int(getaway.limit)))
 	score.getaway = getaway
+	director.getaway = getaway
 	kit = BattleKit.new()
 	kit.name = "BattleKit"
 	add_child(kit)

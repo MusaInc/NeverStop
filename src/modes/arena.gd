@@ -30,7 +30,7 @@ const N_CARS := 10
 const SKY_R := 32.0
 const SKY_H := 2.4
 const SKY_ALT := 72.0       # metres above the street
-const BRIDGE_W := 8.0
+const BRIDGE_W := 11.0
 const DECK_MARGIN := 3.5
 const DECK_T := 1.2
 const RAISE := 24.0          # most a rooftop deck stands above its roof
@@ -38,7 +38,8 @@ const RAISE := 24.0          # most a rooftop deck stands above its roof
 const ROOF_Y := Vector2(30.0, 260.0)       # roof heights considered (m)
 const ROOF_HALF := Vector2(7.0, 30.0)      # roof half sizes considered (m)
 const STEEP := 0.4                         # steepest ramp (rise / run)
-const NARROW_W := 4.4
+const NARROW_W := 6.0
+const APRON := 8.0                         # most a roof's steel apron reaches out (m a side)
 const LIP := 0.32                          # parapet lip (BuildingMesher.PARAPET) + a hair
 const WEDGE_L := 2.6                       # wedge from the roof up to a link's end
 const JUMP_GAP := Vector2(5.0, 19.0)       # clear gap a jump spans (m)
@@ -68,6 +69,9 @@ const SUDDEN_T := 70.0
 const LINK_EVERY := 16.0
 ## Sudden death: every shove in the arena is this much harder.
 const SUDDEN_PUSH := 1.4
+const LINK_WARN := 3.0
+var _pending_link := -1
+var _pending_t := 0.0
 var sudden_death := false
 var time_skip := 0.0           # captures (--arena-time=s): jump the clock at GO
 var sky_r := SKY_R
@@ -315,7 +319,33 @@ func _build_rooftops() -> void:
 		# and next to no roof plant in the way.
 		if not _box_clear(grid, rxf, half - Vector2(0.8, 0.8), 0.6, 10.0, [b]):
 			continue
-		cands.append([b, Vector2(w.x, w.z), rxf, half, roof])
+		# Apron: a steel deck bolted round the roof, out over the street as
+		# far as the air is clear (up to APRON m a side): a bigger floor.
+		var ext := 0.0
+		for e: float in [APRON, APRON * 0.75, APRON * 0.5, APRON * 0.25]:
+			if _box_clear(grid, rxf, half + Vector2(e + 2.0, e + 2.0), -4.0, 6.0, [b]):
+				ext = e
+				break
+		cands.append([b, Vector2(w.x, w.z), rxf, half + Vector2(ext, ext), roof, half])
+	# Neighbouring aprons never overlap (nor come within 2 m): the bigger
+	# one gives way a metre at a time.
+	for i in cands.size():
+		for j in range(i + 1, cands.size()):
+			var A0: Array = cands[i]
+			var B0: Array = cands[j]
+			if (A0[1] as Vector2).distance_to(B0[1]) > 140.0:
+				continue
+			var guard := 0
+			while guard < 20 and _rects_overlap(A0[2], (A0[3] as Vector2) + Vector2(1.0, 1.0), B0[2], (B0[3] as Vector2) + Vector2(1.0, 1.0)):
+				guard += 1
+				var ea: float = (A0[3] as Vector2).x - (A0[5] as Vector2).x
+				var eb: float = (B0[3] as Vector2).x - (B0[5] as Vector2).x
+				if ea <= 0.0 and eb <= 0.0:
+					break
+				if ea >= eb:
+					A0[3] = (A0[3] as Vector2) - Vector2(minf(1.0, ea), minf(1.0, ea))
+				else:
+					B0[3] = (B0[3] as Vector2) - Vector2(minf(1.0, eb), minf(1.0, eb))
 	# Pairs: which can be bridged (and how steep), which can be jumped.
 	var memo := {}
 	var link_of := func(i: int, j: int) -> Dictionary:
@@ -332,7 +362,7 @@ func _build_rooftops() -> void:
 			var pb: Vector3 = ends[1]
 			var flat := Vector2(pb.x - pa.x, pb.z - pa.z).length()
 			var dy := absf(pb.y - pa.y)
-			if flat > 6.0 and flat < 90.0 and dy / flat <= STEEP and _span_clear(grid, pa, pb, A[0], B[0], 8.0):
+			if flat > 6.0 and flat < 115.0 and dy / flat <= STEEP and _span_clear(grid, pa, pb, A[0], B[0], BRIDGE_W):
 				r["bridge"] = [pa, pb, flat, dy / flat]
 			var gap := flat - 3.0
 			if gap > JUMP_GAP.x and gap < JUMP_GAP.y and dy <= JUMP_DROP \
@@ -348,7 +378,7 @@ func _build_rooftops() -> void:
 	var seeds := range(cands.size())
 	for si in seeds:
 		var chosen: Array = [si]
-		while chosen.size() < 7:
+		while chosen.size() < 9:
 			var pick := -1
 			var pick_s := -INF
 			for ci in cands.size():
@@ -382,7 +412,7 @@ func _build_rooftops() -> void:
 		var room := 0.0
 		for c in chosen:
 			room += minf((cands[c][3] as Vector2).x, (cands[c][3] as Vector2).y)
-		var score := chosen.size() * 12.0 + minf(ys.max() - ys.min(), 45.0) * 0.5 + minf(n_links, chosen.size() + 3) * 3.0 \
+		var score := chosen.size() * 12.0 + minf(ys.max() - ys.min(), 45.0) * 0.5 + minf(n_links, chosen.size() + 6) * 3.0 \
 			+ minf(n_jumps, 2) * 6.0 + room * 0.9
 		ranked.append([score, chosen])
 		if score > best_score:
@@ -422,7 +452,7 @@ func _build_rooftops() -> void:
 			return x
 		for pass_i in 2:
 			for pr in all_pairs:
-				if used.size() >= cluster.size() + 2:
+				if used.size() >= cluster.size() + 5:
 					break
 				var a: int = pr[0]
 				var b2: int = pr[1]
@@ -433,8 +463,24 @@ func _build_rooftops() -> void:
 					continue
 				var pa: Vector3 = pr[2][0]
 				var pb: Vector3 = pr[2][1]
-				if not _link_fits(used, pa, pb):
-					continue
+				if not _link_fits(used, pa, pb, BRIDGE_W + 2.0):
+					# Slide it sideways along both roof edges to a free spot
+					# (parallel links between neighbours are fine).
+					var axis := pb - pa
+					axis.y = 0.0
+					var side := Vector3(-axis.z, 0.0, axis.x).normalized()
+					var found := false
+					for off: float in [14.0, -14.0, 26.0, -26.0]:
+						var qa := pa + side * off
+						var qb := pb + side * off
+						if _in_rect(cands[a], qa, BRIDGE_W * 0.5 + 1.0) and _in_rect(cands[b2], qb, BRIDGE_W * 0.5 + 1.0) \
+								and _link_fits(used, qa, qb, BRIDGE_W + 2.0) and _span_clear(grid, qa, qb, cands[a][0], cands[b2][0], BRIDGE_W):
+							pa = qa
+							pb = qb
+							found = true
+							break
+					if not found:
+						continue
 				used.append([a, b2, pa, pb])
 				comp[find.call(a)] = find.call(b2)
 		var groups := {}
@@ -453,7 +499,7 @@ func _build_rooftops() -> void:
 	var used: Array = []
 	best_score = -INF
 	var seen := {}
-	for rk in ranked.slice(0, 16):
+	for rk in ranked.slice(0, 40):
 		var key := str((rk[1] as Array).duplicate().map(func(v): return v))
 		var sorted_c: Array = (rk[1] as Array).duplicate()
 		sorted_c.sort()
@@ -467,7 +513,10 @@ func _build_rooftops() -> void:
 		var room2 := 0.0
 		for c in roofs:
 			room2 += minf((cands[c][3] as Vector2).x, (cands[c][3] as Vector2).y)
-		var sc := roofs.size() * 12.0 + (res[1] as Array).size() * 4.0 + minf(ys2.max() - ys2.min(), 45.0) * 0.5 + room2 * 0.9
+		# Loops (links beyond the spanning set) are what make it a network:
+		# more than one way between roofs, and bridges that can go.
+		var loops := maxi(0, (res[1] as Array).size() - (roofs.size() - 1))
+		var sc := roofs.size() * 12.0 + (res[1] as Array).size() * 6.0 + loops * 16.0 + minf(ys2.max() - ys2.min(), 45.0) * 0.5 + room2 * 0.9
 		if roofs.size() >= 2 and sc > best_score:
 			best_score = sc
 			best = roofs
@@ -479,9 +528,11 @@ func _build_rooftops() -> void:
 		var cd: Array = cands[ci]
 		idx[ci] = pieces.size()   # (links name decks by piece index, as route() expects)
 		decks.append(pieces.size())
-		pieces.append({"type": "deck", "xf": cd[2], "half": cd[3], "b": cd[0], "roof": true})
+		var top_xf: Transform3D = cd[2]
+		top_xf.origin.y += LIP
+		pieces.append({"type": "deck", "xf": top_xf, "half": cd[3], "b": cd[0], "roof": true})
 		floor_y = minf(floor_y, cd[4])
-		_roof_edge_lights(cd[2], cd[3])
+		_apron_geometry(top_xf, cd[3], cd[5])
 	var n_narrow := 0
 	# The two longest, flattest roads get a gap in the middle to jump.
 	var gaps: Array = used.filter(func(u):
@@ -498,17 +549,17 @@ func _build_rooftops() -> void:
 		var w := BRIDGE_W
 		if slope > 0.24:
 			style = "ramp"
-			w = 7.0
+			w = 10.0
 		elif flat > 36.0:
 			style = "road"
-			w = 9.0
+			w = 12.0
 		elif flat > 16.0 and slope < 0.1 and n_narrow < 2:
 			style = "narrow"
 			w = NARROW_W
 			n_narrow += 1
 		if u in gaps:
 			style = "gap"
-			w = 8.0
+			w = 11.0
 		var bi := pieces.size()
 		var li := links.size()
 		var c0 := get_child_count()
@@ -579,7 +630,7 @@ func _build_rooftops() -> void:
 	centre = sum / maxf(decks.size(), 1)
 	var hs: Array = best.map(func(c): return snappedf(float(cands[c][4]), 1.0))
 	var kinds: Array = links.map(func(l): return l[5])
-	print("Arena rooftops: %d roofs (heights %s), links %s, floor %.0f m" % [decks.size(), str(hs), str(kinds), floor_y])
+	print("Arena rooftops: %d roofs (heights %s), links %s, floor %.0f m, centre %s" % [decks.size(), str(hs), str(kinds), floor_y, centre.snapped(Vector3.ONE)])
 
 
 ## Roof plant and other props by 8 m cell (to keep battle roofs clear).
@@ -631,6 +682,105 @@ func _roof_clutter(index: Dictionary, xf: Transform3D, half: Vector2) -> int:
 
 ## Where a link leaves each roof: on the line between the centres, 1.2 m
 ## inside the edge, up on the parapet lip (a short wedge climbs to it).
+## p is on candidate roof c's floor (apron included), `inset` m in from
+## its sides (the edge it leaves from doesn't count: ends sit on it).
+func _in_rect(c: Array, p: Vector3, inset: float) -> bool:
+	var xf: Transform3D = c[2]
+	var half: Vector2 = c[3]
+	var lp := xf.affine_inverse() * p
+	var ex := half.x - absf(lp.x)
+	var ez := half.y - absf(lp.z)
+	# The end lies on one edge (the smaller margin): only the other axis needs room.
+	if ex < ez:
+		return ez > inset and ex > -1.0
+	return ex > inset and ez > -1.0
+
+
+## Two rectangles (xf origin = centre, basis x/z = axes, half sizes) overlap
+## on the ground plan (separating axes).
+func _rects_overlap(xa: Transform3D, ha: Vector2, xb: Transform3D, hb: Vector2) -> bool:
+	var corners := func(xf: Transform3D, h: Vector2) -> Array:
+		var out: Array = []
+		for sx in [-1.0, 1.0]:
+			for sz in [-1.0, 1.0]:
+				var q: Vector3 = xf.origin + xf.basis.x.normalized() * h.x * sx + xf.basis.z.normalized() * h.y * sz
+				out.append(Vector2(q.x, q.z))
+		return out
+	var ca: Array = corners.call(xa, ha)
+	var cb: Array = corners.call(xb, hb)
+	for ax3: Vector3 in [xa.basis.x, xa.basis.z, xb.basis.x, xb.basis.z]:
+		var ax := Vector2(ax3.x, ax3.z).normalized()
+		var a0 := INF
+		var a1 := -INF
+		var b0 := INF
+		var b1 := -INF
+		for c: Vector2 in ca:
+			a0 = minf(a0, c.dot(ax))
+			a1 = maxf(a1, c.dot(ax))
+		for c: Vector2 in cb:
+			b0 = minf(b0, c.dot(ax))
+			b1 = maxf(b1, c.dot(ax))
+		if a1 < b0 or b1 < a0:
+			return false
+	return true
+
+
+## The battle floor on a roof: one steel plate just over the parapet, the
+## roof's size plus its apron, hazard band at the drop, brackets under the
+## overhang back to the walls, amber lights round the edge.
+func _apron_geometry(xf: Transform3D, half: Vector2, roof_half: Vector2) -> void:
+	var t := 0.5
+	var size := Vector3(half.x * 2.0, t, half.y * 2.0)
+	var cxf := Transform3D(xf.basis, xf.origin - Vector3.UP * t * 0.5)
+	var cs := CollisionShape3D.new()
+	var box := BoxShape3D.new()
+	box.size = size
+	cs.shape = box
+	cs.transform = cxf
+	_body.add_child(cs)
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	mi.mesh = bm
+	mi.material_override = _deck_mat(1, half, Color(0.15, 0.155, 0.17))
+	mi.transform = cxf
+	add_child(mi)
+	var ext := half.x - roof_half.x
+	var steel := _metal(Color(0.22, 0.23, 0.26))
+	if ext > 0.5:
+		# Brackets: a beam under the plate out to the edge and a strut down
+		# to the wall, every ~7 m along each side.
+		for e in 4:
+			var along_x := e < 2
+			var sgn := 1.0 if e % 2 == 0 else -1.0
+			var span := roof_half.x if along_x else roof_half.y
+			var n := maxi(2, int(span * 2.0 / 7.0))
+			for i in n + 1:
+				var u := lerpf(-span, span, float(i) / n)
+				var wall := Vector3(u, 0.0, sgn * roof_half.y) if along_x else Vector3(sgn * roof_half.x, 0.0, u)
+				var edge := Vector3(u, 0.0, sgn * half.y) if along_x else Vector3(sgn * half.x, 0.0, u)
+				var a := xf * (wall - Vector3.UP * (ext * 0.8 + 0.6))
+				var b := xf * (edge - Vector3.UP * (t + 0.2))
+				var c := xf * (wall - Vector3.UP * (t + 0.2))
+				_strut(c, b, 0.35, steel)
+				_strut(a, b, 0.3, steel)
+	var glow := _glow(Color(1.0, 0.62, 0.12), 2.2)
+	for e in 4:
+		var horiz := e < 2
+		var s2 := 1.0 if e % 2 == 0 else -1.0
+		var sz := Vector3(half.x * 2.0 + 0.2, 0.16, 0.2) if horiz else Vector3(0.2, 0.16, half.y * 2.0 + 0.2)
+		var lp := Vector3(0.0, -0.3, s2 * (half.y + 0.05)) if horiz else Vector3(s2 * (half.x + 0.05), -0.3, 0.0)
+		_box_mesh(sz, Transform3D(xf.basis, xf * lp), glow)
+
+
+func _strut(a: Vector3, b: Vector3, w: float, mat: Material) -> void:
+	var d := b - a
+	if d.length() < 0.2:
+		return
+	var up := Vector3.UP if absf(d.normalized().y) < 0.95 else Vector3.RIGHT
+	_box_mesh(Vector3(w, w, d.length()), Transform3D(Basis.looking_at(d.normalized(), up), (a + b) * 0.5), mat)
+
+
 func _link_ends(A: Array, B: Array) -> Array:
 	var pa := _edge_point(A[2], A[3], (B[2] as Transform3D).origin, 1.2)
 	var pb := _edge_point(B[2], B[3], (A[2] as Transform3D).origin, 1.2)
@@ -1102,6 +1252,7 @@ uniform int shape = 0;
 uniform vec2 half_size = vec2(30.0);
 uniform vec3 base = vec3(0.13, 0.135, 0.15);
 uniform float doom_r = 0.0;
+uniform float doom_all = 0.0;
 varying vec3 lp;
 varying vec3 ln;
 void vertex() { lp = VERTEX; ln = NORMAL; }
@@ -1161,6 +1312,11 @@ void fragment() {
 			col = mix(col, vec3(1.0, 0.08, 0.04), 0.45 + 0.4 * pulse);
 			EMISSION = vec3(1.0, 0.1, 0.05) * pulse * 1.2;
 		}
+		if (doom_all > 0.0) {
+			float pulse2 = 0.5 + 0.5 * sin(TIME * 14.0);
+			col = mix(col, vec3(1.0, 0.08, 0.04), 0.45 + 0.4 * pulse2);
+			EMISSION = vec3(1.0, 0.1, 0.05) * pulse2 * 1.2;
+		}
 		ALBEDO = col;
 		ROUGHNESS = 0.82;
 	}
@@ -1204,6 +1360,34 @@ func edge_dist(p: Vector3, dir: Vector3, max_d := 45.0) -> float:
 			return d
 		d += 1.5
 	return max_d
+
+
+## Nearest drop from p: [outward direction (flat, unit), metres to it]
+## (on the piece under p, or the nearest deck).
+func edge_out(p: Vector3) -> Array:
+	if kind == Kind.SKY:
+		var r := Vector3(p.x - centre.x, 0.0, p.z - centre.z)
+		var l := r.length()
+		return [r / l if l > 0.1 else Vector3.FORWARD, sky_r - l]
+	var pi := piece_at(p, 0.0, 4.0)
+	if pi < 0:
+		pi = decks[deck_of(p)]
+	var pc: Dictionary = pieces[pi]
+	var xf: Transform3D = pc["xf"]
+	var half: Vector2 = pc["half"]
+	var lp := xf.affine_inverse() * p
+	var ex := half.x - absf(lp.x)
+	var ez := half.y - absf(lp.z)
+	var dir: Vector3
+	var dist: float
+	if ex < ez or pc["type"] == "bridge":
+		dir = xf.basis.x * signf(lp.x + 0.001)
+		dist = ex
+	else:
+		dir = xf.basis.z * signf(lp.z + 0.001)
+		dist = ez
+	dir.y = 0.0
+	return [dir.normalized(), dist]
 
 
 ## Deck a car is on or nearest (graph node index into `decks`).
@@ -1365,6 +1549,7 @@ func begin(p_player: Car, rivals: Array, seed := -1, player_bot := false) -> voi
 			var b := Bot.new(c, self)
 			b.aggression = rng.randf_range(0.7, 1.0)
 			b.reaction = rng.randf_range(0.3, 0.7)
+			b.dodge_skill = rng.randf_range(0.25, 0.6)
 			b.idle = i * 0.08  # a slightly staggered start
 			bots[c.get_instance_id()] = b
 			if c != player:
@@ -1637,7 +1822,16 @@ func _hazards() -> void:
 			alert.emit("SUDDEN DEATH  ·  HITS ×%.1f" % SUDDEN_PUSH, false)
 		if sudden_death and time >= _next_link_t:
 			_next_link_t = time + LINK_EVERY
-			_blow_link()
+			_pending_link = _pick_link()
+			if _pending_link >= 0:
+				_pending_t = time + LINK_WARN
+				_link_strobe(_pending_link, 1.0)
+				alert.emit("BRIDGE GOING  ·  GET OFF IT", true)
+		if _pending_link >= 0 and time >= _pending_t:
+			var li := _pending_link
+			_pending_link = -1
+			_link_strobe(li, 0.0)
+			_blow(li)
 
 
 ## The band outside COLLAPSE_R[stage] drops off the disc: collision, deck,
@@ -1710,6 +1904,12 @@ func occupied_decks() -> Array:
 ## reachable from the others (empty roofs can be cut off), the busiest
 ## first: it's where the fight is.
 func _blow_link() -> void:
+	var li := _pick_link()
+	if li >= 0:
+		_blow(li)
+
+
+func _pick_link() -> int:
 	var best := -1
 	var best_n := -1
 	var occ := occupied_decks()
@@ -1742,8 +1942,18 @@ func _blow_link() -> void:
 		if sc > best_n:
 			best_n = sc
 			best = li
-	if best < 0:
-		return
+	return best
+
+
+## The link's deck strobes red (on 1, off 0).
+func _link_strobe(li: int, on: float) -> void:
+	for m in _link_parts[li]["meshes"]:
+		var mi := m[0] as MeshInstance3D
+		if mi and mi.material_override is ShaderMaterial and (mi.material_override as ShaderMaterial).shader == _shader:
+			(mi.material_override as ShaderMaterial).set_shader_parameter("doom_all", on)
+
+
+func _blow(best: int) -> void:
 	_gone_links[best] = true
 	var parts: Dictionary = _link_parts[best]
 	for pi in parts["pieces"]:
@@ -1803,6 +2013,9 @@ func _restore() -> void:
 			node.transform = m[1]
 			node.visible = true
 	_gone_links.clear()
+	if _pending_link >= 0:
+		_link_strobe(_pending_link, 0.0)
+	_pending_link = -1
 
 
 ## A rival's brain: who to hit, how to get there, and not driving off.
@@ -1822,6 +2035,14 @@ class Bot:
 	var _jump_t := 0.0              # committed to a jump: flat out, no edge sense
 	var _jump_to := Vector3.INF
 	var _room_t := 0.0
+	var dodge_skill := 0.6          # chance of reading a charge in time
+	var _dodge_t := 0.0
+	var _dodge_dir := Vector3.ZERO
+	var _threat_t := 0.0
+	var _read := {}                 # attacker id -> already judged this charge
+	var _sd := false
+	## (A/B: ARENA_OLD_BOTS=1 turns the 2026-12 tactics off.)
+	static var smart := OS.get_environment("ARENA_OLD_BOTS") == ""
 
 	func _init(c: Car, a: Arena) -> void:
 		car = c
@@ -1842,6 +2063,26 @@ class Bot:
 			if _upside > 0.4:
 				arena.right_car(car)
 				_upside = 0.0
+		if arena.sudden_death and not _sd:
+			_sd = true
+			aggression = minf(1.0, aggression + 0.15)
+			reaction *= 0.7
+		# Someone charging at us near a drop: get out of the line.
+		_threat_t -= dt
+		if _threat_t <= 0.0 and smart:
+			_threat_t = 0.12
+			_check_threats()
+		if _dodge_t > 0.0:
+			_dodge_t -= dt
+			drv.direct_target = car.global_position + _dodge_dir * 14.0
+			drv.direct_vel = Vector3.ZERO
+			drv.speed_cap = 30.0
+			drv.update(dt, space)
+			car.throttle = 1.0
+			car.brake = 0.0
+			car.handbrake = false
+			_edge_sense()
+			return
 		_think -= dt
 		if _think <= 0.0 or target == null or not (target in arena.alive):
 			_think = reaction + randf() * 0.6
@@ -1923,8 +2164,27 @@ class Bot:
 					vel = Vector3.ZERO
 			else:
 				_wp_exit = Vector3.INF
+		# Hit them toward the drop: get round to the inside of a target near
+		# an edge first, then drive through it outward.
+		if aim == tp and smart:
+			var eo := arena.edge_out(tp)
+			var out: Vector3 = eo[0]
+			var edist: float = eo[1]
+			if edist < 12.0:
+				var rel := pos - tp
+				rel.y = 0.0
+				var inside := -rel.dot(out)       # > 0: we're between it and the middle
+				if inside < -2.0 and rel.length() > 8.0:
+					# On the drop side: a hit from here pushes it to safety.
+					# Swing round to the inside first.
+					var stage := tp - out * 8.0
+					if arena.on_surface(stage, 2.0):
+						aim = stage
+				elif inside > 2.0:
+					# Lined up from the inside: drive it out over the edge.
+					aim = tp + out * 3.0
 		# A power-up crate close by (and nearer than the fight): grab it first.
-		if aim == tp and arena.powerups and arena.powerups.status(car).is_empty():
+		if (aim == tp or _pushing(aim, tp)) and arena.powerups and arena.powerups.status(car).is_empty():
 			var cr := arena.powerups.nearest(pos, 24.0)
 			if cr != Vector3.INF and cr.distance_to(pos) < tp.distance_to(pos) * 0.85:
 				aim = cr
@@ -1956,7 +2216,7 @@ class Bot:
 		to.y = 0.0
 		var fwd := -car.global_basis.z
 		fwd.y = 0.0
-		var lined := to.length() < 14.0 and fwd.normalized().dot(to.normalized()) > 0.8 and aim == tp \
+		var lined := to.length() < 14.0 and fwd.normalized().dot(to.normalized()) > 0.8 and (aim == tp or _pushing(aim, tp)) \
 			and to.length() < _room + 3.0 * aggression
 		_charge = 0.6 if lined else maxf(0.0, _charge - dt)
 		if _charge > 0.0:
@@ -2011,6 +2271,52 @@ class Bot:
 			car.throttle = 0.5
 			car.brake = 0.0
 
+	## aim is a push-line point round the target (not a route waypoint).
+	func _pushing(aim: Vector3, tp: Vector3) -> bool:
+		return Vector2(aim.x - tp.x, aim.z - tp.z).length() < 10.0 and absf(aim.y - tp.y) < 2.0
+
+	func _check_threats() -> void:
+		var pos := car.global_position
+		var my_v := car.linear_velocity
+		for c: Car in arena.alive:
+			if c == car or not is_instance_valid(c):
+				continue
+			var rel := pos - c.global_position
+			rel.y = 0.0
+			var d := rel.length()
+			if d < 2.5 or d > 18.0:
+				continue
+			var v := c.linear_velocity
+			v.y = 0.0
+			var sp := v.length()
+			if sp < 6.0:
+				continue
+			var u := rel / d
+			var closing := v.dot(u) - my_v.dot(u)
+			if closing < 7.0 or v.normalized().dot(u) < 0.95:
+				continue
+			var slam := arena.powerups != null and arena.powerups.left(c, "slam") > 0.0
+			var room := arena.edge_dist(pos, v, 30.0)
+			if room > (20.0 if slam else 7.0):
+				continue
+			# One judgement per charge: read it or not.
+			var key := c.get_instance_id()
+			if _read.has(key) and arena.time - float(_read[key]) < 1.5:
+				continue
+			_read[key] = arena.time
+			if randf() > dodge_skill:
+				continue
+			var side := Vector3(-v.z, 0.0, v.x).normalized()
+			var mid := arena.centre
+			var pi := arena.piece_at(pos, 0.0, 4.0)
+			if pi >= 0:
+				mid = (arena.pieces[pi]["xf"] as Transform3D).origin
+			if side.dot(mid - pos) < 0.0:
+				side = -side
+			_dodge_dir = (side * 0.85 + (mid - pos).normalized() * 0.3).normalized()
+			_dodge_t = 0.65
+			return
+
 	func _pick_target() -> void:
 		var pos := car.global_position
 		var best: Car = null
@@ -2023,8 +2329,20 @@ class Bot:
 			# edge is a juicier target.
 			if c == arena.player:
 				d *= 0.85
-			if not arena.on_surface(c.global_position, 6.0):
-				d *= 0.7
+			# Near a drop, on its back, or with no shield: easier to finish.
+			if not smart:
+				if not arena.on_surface(c.global_position, 6.0):
+					d *= 0.7
+			var ed: float = arena.edge_out(c.global_position)[1]
+			var slam_me := arena.powerups != null and arena.powerups.left(car, "slam") > 0.0
+			var lo := 0.35 if slam_me else 0.55
+			if not smart:
+				lo = 1.0
+			d *= lo + (1.0 - lo) * clampf(ed / 14.0, 0.0, 1.0)
+			if c.upside_time > 0.4:
+				d *= 0.6
+			if arena.powerups and arena.powerups.left(c, "shield") > 0.0:
+				d *= 1.6
 			# Rooftops: nobody chases a car on a roof there's no way to.
 			if arena.kind == Kind.ROOFTOPS and not arena._gone_links.is_empty():
 				var md := arena.deck_of(pos)
