@@ -110,7 +110,9 @@ void vertex() {
 		float sn = sin(turn);
 		v.xz = vec2(v.x * cs - v.z * sn, v.x * sn + v.z * cs);
 		n.xz = vec2(n.x * cs - n.z * sn, n.x * sn + n.z * cs);
-		v.x -= (rel.x >= 0.0 ? 1.0 : -1.0) * k * 1.1 * walking;
+		// Everyone steps aside, standing or walking (standing people used to
+		// stay put and the car went straight through them).
+		v.x -= (rel.x >= 0.0 ? 1.0 : -1.0) * k * mix(1.6, 1.3, walking);
 	}
 	// Fade in/out at the segment ends so the wrap isn't a pop.
 	// Only far off (a few pixels) or off screen: near and in view a walker

@@ -16,6 +16,7 @@ const FLOOR_FRACTION := 0.62  # never below 62% of the cap…
 const ABS_FLOOR := 0.42       # …or 42% of native
 
 var enabled := true
+var _fullres := "--fullres" in OS.get_cmdline_user_args()
 var scale := 1.0
 var _cap := 1.0
 var _acc := 0.0
@@ -81,7 +82,7 @@ func _process(dt: float) -> void:
 	if paused != _paused_cap:
 		_paused_cap = paused
 		_apply_fps()
-	if not enabled or paused or real_dt > 0.5:
+	if not enabled or paused or real_dt > 0.5 or _fullres:
 		_acc = 0.0
 		_frames = 0
 		_headroom_time = 0.0

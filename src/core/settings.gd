@@ -94,6 +94,8 @@ func preset() -> Dictionary:
 ## CitySwing on review devices. MetalFX upscales the rest sharply, the HUD
 ## stays native, and FrameGovernor lowers it further only under load.
 func render_scale_cap() -> float:
+	if "--fullres" in OS.get_cmdline_user_args():
+		return 1.0   # store captures: every 3D pixel native (never in the app)
 	var p := preset()
 	var size := Vector2(DisplayServer.window_get_size())
 	var px := maxf(size.x * size.y, 1.0)

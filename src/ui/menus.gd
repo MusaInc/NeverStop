@@ -1426,9 +1426,10 @@ func _build_about() -> void:
 	body.add_child(col)
 	col.add_child(_label("NEVER STOP  %s" % ProjectSettings.get_setting("application/config/version", ""), 22, UiStyle.WHITE, "display"))
 	col.add_child(_label("A MUSA STUDIOS GAME", 12, UiStyle.DIM, "caps"))
-	for line in ["Design, code, city, cars, sound and music: Musa Studios (all made in-house, procedurally).",
+	for line in ["Design, code, city, cars, sound and music: Musa Studios (made in-house, largely procedurally).",
 			"Engine: Godot Engine (MIT licence) · Physics: Jolt Physics (MIT licence).",
-			"Typefaces: Saira by Omnibus-Type and Outfit by the Outfit Project Authors, SIL Open Font Licence 1.1.",
+			"Typefaces: Saira by Omnibus-Type, Outfit by the Outfit Project Authors and Oswald by the Oswald Project Authors, SIL Open Font Licence 1.1.",
+			"Surface detail textures: Poly Haven (CC0).",
 			"Privacy: NEVER STOP collects nothing. No accounts, no ads, no tracking; your progress stays on this device."]:
 		var l := _label(line, 15, UiStyle.SILVER, "semibold")
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART

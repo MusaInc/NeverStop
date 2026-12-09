@@ -15,6 +15,9 @@ extends Node3D
 ##   --save=<path>          scratch save file (never the player's)
 ##   --at=<x,z>             spawn on the lane nearest this point (captures)
 ##   --mode=chase|sky|rooftops|lcs   game mode (LCS uses a separate online scene)
+##   --clean                no HUD or touch controls (clean captures)
+##   --cam=cinema           title showcase camera during play (captures)
+##   --fullres              native 3D resolution, no dynamic scaling (captures)
 
 enum State { MENU, PLAYING, PAUSED, BUSTED, GARAGE }
 
@@ -497,12 +500,16 @@ func start_run() -> void:
 		var vp := Vector3(float(vs[0]), float(vs[1]), float(vs[2]))
 		camera.fixed(vp)
 		camera.global_position = vp
-	hud.visible = true
+	elif str(args.get("cam", "")) == "cinema":
+		# Captures (store hero shots): the title's long-lens showcase, centred.
+		camera.frame_shift = 0.0
+		camera.cinema()
+	hud.visible = not args.has("clean")
 	hud.end_presentation()
 	if not is_battle() and mode == "chase":
 		var where := str(Progression.STARTS.get(SaveData.data.get("start", "downtown"), Progression.STARTS["downtown"])["name"])
 		hud.intro_card("PURSUIT", "%s  /  %s" % [where.to_upper(), str(CarCatalog.CARS.get(car_id, {}).get("name", "")).to_upper()])
-	touch.visible = hud.touch_mode
+	touch.visible = hud.touch_mode and not args.has("clean")
 	if audio:
 		audio.menu_mode = false
 	touch.release_all()
@@ -1173,6 +1180,20 @@ func _physics_process(dt: float) -> void:
 			if menus:
 				menus.show_results(last_result)
 	Prof.end("game")
+
+
+## The end cinematic (BUSTED / battle result) can be skipped with a tap, a
+## click or accept once it has had a second to land: the stamp and the slow
+## motion read, but nobody waits through it on their twentieth retry.
+func _unhandled_input(event: InputEvent) -> void:
+	if _bust_t < 0.9 or Engine.time_scale >= 1.0:
+		return
+	var tap: bool = (event is InputEventScreenTouch and event.pressed) \
+		or (event is InputEventMouseButton and event.pressed) \
+		or event.is_action_pressed("ui_accept")
+	if tap:
+		_bust_t = 3.2
+		get_viewport().set_input_as_handled()
 
 
 ## Phone call, home swipe, notification centre, another window: pause the
