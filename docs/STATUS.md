@@ -1,3 +1,11 @@
+# Status: 2026-12-10 (final release pass, 3.2.0 release candidate, branch `pursuit-pass`)
+
+- **Launch:** splash, boot colour, storyboard and loading screen all pure black, so there's no seam between them (`tools/brand/make_splash.py` fades the art to black).
+- **Menus:** the Downtown blurb names the City Loop rail.
+- **Tests:** test_5 counts nodes outside the streamed World (it used to depend on test order); test_9f counts crate spawns (rivals grab them between polls). `test_2e_forward_interception` is flaky on 3.1.2 and on the commit before it too (1–2 launches in some 80 s bot runs): it's a pre-existing test-bot issue, not a regression.
+- **Privacy:** online Last Car Standing is compiled out (`ONLINE_PUBLIC := false`; iOS can't pass `--online`), so "Data Not Collected" stands.
+- Nothing in this pass is verified on a real iPhone/iPad.
+
 # Status: 2026-12-10 (AI + Rooftop Rumble map pass, 3.1.2, branch `pursuit-pass`)
 
 Owner: "improve ai in both modes too and then push testflight", then "rooftop rumble map needs much better upgrade wider platforms more player interconnecting buildings".

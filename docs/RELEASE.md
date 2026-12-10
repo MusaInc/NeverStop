@@ -1,4 +1,4 @@
-# Release: 3.1.2 (first public App Store release; 3.1.0 build 24 and 3.1.1 build 26 were earlier RCs)
+# Release: 3.2.0 (first public App Store release; 3.1.0 b24, 3.1.1 b26 and 3.1.2 were earlier RCs)
 
 Release candidate built from branch `pursuit-pass`. **Do not submit for App
 Review until the owner has approved the RC and the marketing set.**
@@ -17,8 +17,8 @@ Review until the owner has approved the RC and the marketing set.**
 | Screenshot picks + tools | `store/campaign.json`, `tools/store_campaign_shots.sh`, `tools/store_campaign.py` |
 | App icon | `assets/icon_1024.png` |
 | Licences | `docs/ASSETS.md`, in game under Settings → Credits & licences |
-| Build to TestFlight | Actions → TestFlight (`gh workflow run testflight.yml -R MusaInc/NeverStop --ref pursuit-pass -f version=3.1.2`) |
-| Fill the draft listing | Actions → App Store listing (`gh workflow run appstore_listing.yml -R MusaInc/NeverStop --ref pursuit-pass -f version=3.1.2 -f build=<n>`); never submits |
+| Build to TestFlight | Actions → TestFlight (`gh workflow run testflight.yml -R MusaInc/NeverStop --ref pursuit-pass -f version=3.2.0`) |
+| Fill the draft listing | Actions → App Store listing (`gh workflow run appstore_listing.yml -R MusaInc/NeverStop --ref pursuit-pass -f version=3.2.0 -f build=<n>`); never submits |
 
 ## Checklist
 
