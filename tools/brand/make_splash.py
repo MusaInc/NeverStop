@@ -29,6 +29,10 @@ logo = logo * m + bg * (1 - m)
 canvas = np.ones((H, W, 3), np.float32) * bg
 ox, oy = (W - size) // 2, (H - size) // 2
 canvas[oy:oy + size, ox:ox + size] = logo
+# Near-black fades to pure black, so the art meets the black launch/boot
+# background without a seam on any renderer (2026-12-10).
+peak = canvas.max(axis=2, keepdims=True)
+canvas *= np.clip((peak - 4.5) / (18.0 - 4.5), 0, 1)
 Image.fromarray(np.clip(canvas + 0.5, 0, 255).astype(np.uint8)).save(root / "assets/ui/splash.png", optimize=True)
 c = bg / 255.0
 print("SPLASH bg Color(%.3f, %.3f, %.3f, 1)" % tuple(c))

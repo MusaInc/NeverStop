@@ -20,7 +20,7 @@ const TIPS := [
 	"Contracts pay cash on top of your score.",
 ]
 
-const BG := Color(0.016, 0.016, 0.024)
+const BG := Color(0, 0, 0)  # the splash art fades to pure black at its edges
 var _view: _View
 var _art: TextureRect
 var _sweep: ShaderMaterial

@@ -662,7 +662,7 @@ func _build_maps() -> void:
 
 
 func _district_blurb(sid: String) -> String:
-	return {"downtown": "Towers, wide avenues, the expressway overhead.",
+	return {"downtown": "Towers, wide avenues and the City Loop rail overhead.",
 		"docks": "Cranes, container stacks and long straights.",
 		"oldtown": "Narrow streets and tight corners.",
 		"coast": "Fast sweeping road along the sea.",

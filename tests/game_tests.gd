@@ -332,8 +332,11 @@ func test_4_stopping_among_police_gets_busted() -> void:
 
 
 func test_5_retry_is_instant_and_clean() -> void:
-	var n0 := Performance.get_monitor(Performance.OBJECT_NODE_COUNT)
+	# (The streamed world is left out: chunks load round wherever each retry
+	# spawns, so its count follows the route, not leaks.)
+	var n0 := Performance.get_monitor(Performance.OBJECT_NODE_COUNT) - _world_nodes()
 	var pool0 := _pooled_nodes()
+	var census0 := _node_census()
 	for i in 3:
 		await _start(1)
 		await _frames(60 * 6)
@@ -352,10 +355,12 @@ func test_5_retry_is_instant_and_clean() -> void:
 	await _frames(30)
 	# (The police pool keeps its cars between runs by design: counted apart,
 	# as in the long-session test.)
-	var n1 := Performance.get_monitor(Performance.OBJECT_NODE_COUNT) - (_pooled_nodes() - pool0)
-	note("nodes: %d before, %d after 3 retries (pool %d -> %d nodes)" % [n0, n1, pool0, _pooled_nodes()])
+	var n1 := Performance.get_monitor(Performance.OBJECT_NODE_COUNT) - _world_nodes() - (_pooled_nodes() - pool0)
+	note("nodes outside the streamed world: %d before, %d after 3 retries (pool %d -> %d nodes)" % [n0, n1, pool0, _pooled_nodes()])
 	check(game.state == game.State.PLAYING, "retry runs again")
 	check(n1 < n0 + 400, "no runaway node growth across retries")
+	if n1 >= n0 + 200:
+		_note_growth(census0, _node_census())
 
 
 func test_6_pause_and_resume() -> void:
@@ -1392,6 +1397,32 @@ func _pooled_cars() -> int:
 	for k in game.director.pool:
 		n += (game.director.pool[k] as Array).size()
 	return n
+
+
+## Node count per subtree two levels under the game (growth diagnostics).
+func _node_census() -> Dictionary:
+	var out := {}
+	for a in game.get_children():
+		out[str(a.name)] = 1 + a.find_children("*", "", true, false).size()
+		for b in a.get_children():
+			out[str(a.name) + "/" + str(b.name).get_slice("@", 0)] = out.get(str(a.name) + "/" + str(b.name).get_slice("@", 0), 0) + 1 + b.find_children("*", "", true, false).size()
+	return out
+
+
+func _note_growth(before: Dictionary, after: Dictionary) -> void:
+	var rows := []
+	for k in after:
+		var d: int = int(after[k]) - int(before.get(k, 0))
+		if absi(d) >= 20:
+			rows.append([d, k])
+	rows.sort_custom(func(x, y): return absi(x[0]) > absi(y[0]))
+	for r in rows.slice(0, 12):
+		note("growth %+d  %s" % [r[0], r[1]])
+
+
+func _world_nodes() -> int:
+	var w := game.get_node_or_null("World")
+	return 1 + w.find_children("*", "", true, false).size() if w else 0
 
 
 func _pooled_nodes() -> int:
