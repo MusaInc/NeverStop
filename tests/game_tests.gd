@@ -1170,10 +1170,11 @@ func test_9f_battle_hazards() -> void:
 	# Crates.
 	var pu: ArenaPowerups = ar.powerups
 	var waited := 0
-	while pu.live.is_empty() and waited < 60 * 25:
+	var spawned0 := pu.spawned
+	while pu.live.is_empty() and pu.spawned == spawned0 and waited < 60 * 25:
 		await _frames(30)
 		waited += 30
-	check(not pu.live.is_empty(), "crates appear")
+	check(not pu.live.is_empty() or pu.spawned > spawned0, "crates appear")
 	if not pu.live.is_empty():
 		var cr: Dictionary = pu.live[0]
 		var kind := str(cr["kind"])

@@ -101,6 +101,9 @@ func on_shove(by: Car, victim: Car) -> float:
 	return m
 
 
+var spawned := 0  # crates placed this battle (tests: rivals grab them fast)
+
+
 func update(dt: float) -> void:
 	if arena == null:
 		return
@@ -179,6 +182,7 @@ func _spawn() -> void:
 			continue
 		var kind: String = KINDS[rng.randi() % KINDS.size()]
 		live.append({"pos": p, "kind": kind, "node": _make(p, kind)})
+		spawned += 1
 		return
 
 
