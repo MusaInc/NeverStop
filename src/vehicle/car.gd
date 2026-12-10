@@ -685,6 +685,13 @@ func _physics_process(dt: float) -> void:
 		wfwd = (wfwd - n * wfwd.dot(n)).normalized()
 		var wside := wfwd.cross(n).normalized()  # points right
 		var pv := vel + angular_velocity.cross(at)
+		# Moving ground (tournament turntables, shuttles, tilting decks): the
+		# tyres grip relative to the surface, so a car rides along with it.
+		var gc := r.get_collider()
+		if gc is AnimatableBody3D:
+			var gs := PhysicsServer3D.body_get_direct_state((gc as AnimatableBody3D).get_rid())
+			if gs:
+				pv -= gs.get_velocity_at_local_position(p - gs.transform.origin)
 		var v_long := pv.dot(wfwd)
 		var v_lat := pv.dot(wside)
 		var mu_w: float = mu * (spec["grip_front"] if front else spec["grip_rear"] * rear_slip_k) * (1.0 - 0.42 * tyre[i]) * (1.0 - 0.15 * susp[i])
