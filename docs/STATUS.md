@@ -1,3 +1,11 @@
+# Status: 2026-12-10 (new logo, 3.2.1 release candidate, branch `pursuit-pass`)
+
+Owner: "new logo for neverstop, adjust game to match logo style".
+
+- **Logo:** the owner's clean flat redraw replaces `assets/brand/ns_logo_master.jpg`; the cut-outs (`tools/brand/extract_logo.py`), splash (`make_splash.py`) and app icon (cropped round the lock-up) are regenerated from it. The tools need Pillow + numpy.
+- **UI to match:** primary buttons are the NS mark (silver plate in the logo's measured gradient, red slash cap; `UiStyle.MetalFace`), accent slashes at the logo's lean (0.48), section labels in the wordmark's "— LINE —" style, red nudged to the logo's #EC0A10, PLAY's halo silver.
+- **Store screenshots still carry the old logo** (and Rooftop Rumble shots); most raw captures aren't kept locally, so redo the campaign (`tools/store_campaign_shots.sh` + `store_campaign.py`) after the Sky Tournament replaces Rooftop Rumble.
+
 # Status: 2026-12-10 (final release pass, 3.2.0 release candidate, branch `pursuit-pass`)
 
 - **Launch:** splash, boot colour, storyboard and loading screen all pure black, so there's no seam between them (`tools/brand/make_splash.py` fades the art to black).

@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SIZES = {"iphone69": (2868, 1320), "ipad13": (2752, 2064)}
-RED = (229, 18, 28)
+RED = (236, 10, 16)  # the logo slash (2026-12-10 artwork)
 WHITE = (243, 244, 246)
 SILVER = (213, 217, 222)
 SAIRA_IT = os.path.join(ROOT, "assets/fonts/saira/Saira-Italic-VF.ttf")

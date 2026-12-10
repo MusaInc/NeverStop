@@ -703,10 +703,11 @@ class SectionLabel:
 	func _init() -> void:
 		mouse_filter = MOUSE_FILTER_IGNORE
 	func _draw() -> void:
-		UiStyle.slant(self, Rect2(0, 4, 4, 13), UiStyle.RED, 0.3)
-		UiStyle.text(self, Vector2(12, 16), text, 13, UiStyle.SILVER, "caps")
-		var w := UiStyle.text_width(text, 13, "caps")
-		draw_rect(Rect2(20 + w, 11, maxf(size.x - w - 24, 0.0), 1), Color(1, 1, 1, 0.08))
+		# The logo's "— NEVER STOP —" line: a red rule, wide tracked italic caps.
+		UiStyle.rule(self, Vector2(0, 10), 18.0, UiStyle.RED, 2.0)
+		UiStyle.text(self, Vector2(26, 16), text, 12, UiStyle.SILVER, "wide")
+		var w := UiStyle.text_width(text, 12, "wide")
+		draw_rect(Rect2(36 + w, 11, maxf(size.x - w - 40, 0.0), 1), Color(1, 1, 1, 0.08))
 
 
 class TitleBlock:
@@ -717,10 +718,10 @@ class TitleBlock:
 		mouse_filter = MOUSE_FILTER_IGNORE
 	func _draw() -> void:
 		var y := 38.0 if kicker != "" else 40.0
-		UiStyle.slant(self, Rect2(0, y - 28, 7, 30), UiStyle.RED, 0.34)
-		UiStyle.text(self, Vector2(18, y), title.to_upper(), 34, UiStyle.WHITE, "display")
+		UiStyle.slash(self, Vector2(0, y - 28), 7.0, 30.0)
+		UiStyle.text(self, Vector2(28, y), title.to_upper(), 34, UiStyle.WHITE, "display")
 		if kicker != "":
-			UiStyle.text(self, Vector2(20 + UiStyle.text_width(title.to_upper(), 34, "display") + 14, y - 4), kicker.to_upper(), 12, UiStyle.DIM, "caps")
+			UiStyle.text(self, Vector2(30 + UiStyle.text_width(title.to_upper(), 34, "display") + 14, y - 4), kicker.to_upper(), 12, UiStyle.DIM, "caps")
 
 
 ## A district / arena: name, one line, the price or record, selected state.
@@ -882,7 +883,8 @@ class PlayPulse:
 		var t := Time.get_ticks_msec() / 1000.0
 		var k := 0.5 + 0.5 * sin(t * 2.4)
 		var g := 4.0 + 8.0 * k
-		UiStyle.slant(self, Rect2(Vector2(-g, -g * 0.5), size + Vector2(g * 2.0, g)), Color(UiStyle.RED, 0.10 + 0.08 * k), UiStyle.SLANT * 0.6)
+		# A cool silver halo breathing round the plate (the button is the logo's metal now).
+		UiStyle.slant(self, Rect2(Vector2(-g, -g * 0.5), size + Vector2(g * 2.0, g)), Color(UiStyle.SILVER, 0.05 + 0.06 * k), UiStyle.LEAN * 0.72)
 		# A highlight glides along the top edge.
 		var x := fmod(t * 0.45, 1.6) - 0.3
 		if x > 0.0 and x < 1.0:

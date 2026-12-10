@@ -29,10 +29,13 @@ Saira (SIL OFL) — `UiStyle.font(role)`:
 - `caps`: Saira Condensed Bold, tracked +2 — labels, always in capitals.
 
 ## Pieces
-- Buttons (`UiStyle.style_button(b, kind)`): `primary` red slanted plate with
-  a soft red glow (one per screen), `secondary` graphite with a red edge on
-  hover, `ghost`, `tab` (segmented choice, the selected one silver with a red
-  underline). Focus is a white outline (keyboard / controller).
+- Buttons (`UiStyle.style_button(b, kind)`): `primary` is the NS mark — a
+  silver plate in the logo's own gradient (`UiStyle.METAL`, dark `METAL_INK`
+  type) with the red slash cap after a parallel gap, drawn by
+  `UiStyle.MetalFace` (2026-12-10, from the redrawn logo); secondary graphite
+  slants with a red edge on hover; tabs; ghost. Accent slashes use the logo's
+  lean `UiStyle.LEAN` (0.48, measured off the artwork; `UiStyle.slash`);
+  section labels are the logo's "— NEVER STOP —" line (red rule + `wide`).
 - Panels: flat graphite, square corners, a hairline top edge; no glass.
 - Draw helpers: `slant`, `slant_outline`, `rule` (the logo's tapering red
   rule), `text` (with shadow), `caps`.

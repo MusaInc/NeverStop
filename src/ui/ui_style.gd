@@ -18,7 +18,7 @@ const STEEL := Color("#2A2E34")
 const TITANIUM := Color("#8E959E")
 const SILVER := Color("#D5D9DE")
 const WHITE := Color("#F3F4F6")
-const RED := Color("#E5121C")        # electric red: the one accent
+const RED := Color("#EC0A10")        # electric red: the one accent (the logo's slash, #EF0305)
 const RED_HOT := Color("#FF333B")    # glows, pressed, warnings at full strength
 const RED_DEEP := Color("#6E0A0F")
 const BLUE := Color("#2F7BFF")       # police (information, never decoration)
@@ -38,6 +38,13 @@ const EMBER := RED
 
 ## The house slant: shapes lean forward by this much (x per y).
 const SLANT := 0.26
+## The logo's own lean (its red slash and the N's strokes, measured off the
+## 2026-12-10 artwork): accent slashes use this; big panels keep SLANT.
+const LEAN := 0.48
+## The logo's silver, top to bottom: bright, a darker band just under the
+## middle, bright again (sampled down the S of the 2026-12-10 artwork).
+const METAL := [[0.0, Color("#F9F9FA")], [0.3, Color("#E2E3E7")], [0.56, Color("#BBBDC2")], [0.86, Color("#DDDEE2")], [1.0, Color("#F6F6F8")]]
+const METAL_INK := Color("#0B0C0F")   # type on silver
 ## Spacing scale (px at the 1280-wide reference canvas).
 const S1 := 4
 const S2 := 8
@@ -204,26 +211,11 @@ static func button_styles(kind: String) -> Dictionary:
 	var out := {}
 	match kind:
 		"primary":
-			base.bg_color = RED
-			base.border_color = Color(1, 0.55, 0.55, 0.55)
-			base.border_width_top = 1
-			base.shadow_color = Color(RED, 0.32)
-			base.shadow_size = 10
-			var hov := base.duplicate()
-			hov.bg_color = RED_HOT
-			var prs := base.duplicate()
-			prs.bg_color = RED.darkened(0.25)
-			prs.shadow_size = 4
-			var foc := base.duplicate()
-			foc.draw_center = false
-			foc.shadow_size = 0
-			foc.border_color = WHITE
-			foc.set_border_width_all(2)
-			var dis := base.duplicate()
-			dis.bg_color = Color(RED_DEEP, 0.55)
-			dis.shadow_size = 0
-			dis.border_width_top = 0
-			out = {"normal": base, "hover": hov, "pressed": prs, "hover_pressed": prs, "focus": foc, "disabled": dis}
+			# Brushed silver with the red slash, like the NS mark: drawn by
+			# MetalFace behind the label; the box itself only holds margins.
+			base.draw_center = false
+			base.content_margin_right = 26 + 18
+			out = {"normal": base, "hover": base, "pressed": base, "hover_pressed": base, "focus": base, "disabled": base}
 		"ghost":
 			base.bg_color = Color(0, 0, 0, 0)
 			base.content_margin_left = 10
@@ -282,8 +274,16 @@ static func style_button(b: Button, kind: String, size := 20) -> void:
 		"primary":
 			b.add_theme_font_override("font", font("display"))
 			for c in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
-				b.add_theme_color_override(c, WHITE)
+				b.add_theme_color_override(c, METAL_INK)
 			b.add_theme_color_override("font_disabled_color", Color(1, 1, 1, 0.4))
+			if b.get_node_or_null("MetalFace") == null:
+				var mf := MetalFace.new()
+				mf.name = "MetalFace"
+				mf.button = b
+				mf.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+				mf.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				mf.show_behind_parent = true
+				b.add_child(mf, false, Node.INTERNAL_MODE_FRONT)
 		"tab":
 			b.add_theme_font_override("font", font("caps"))
 			b.add_theme_color_override("font_color", DIM)
@@ -350,6 +350,76 @@ static func slant_outline(ci: CanvasItem, r: Rect2, col: Color, w := 1.5, lean :
 		Vector2(r.position.x + d, r.position.y), Vector2(r.end.x, r.position.y),
 		Vector2(r.end.x - d, r.end.y), Vector2(r.position.x, r.end.y), Vector2(r.position.x + d, r.position.y)])
 	ci.draw_polyline(pts, col, w, true)
+
+
+## The logo's silver on a slanted plate (bands of METAL, k brightens / darkens).
+static func metal(ci: CanvasItem, r: Rect2, lean := SLANT * 0.6, k := 0.0) -> void:
+	var h := r.size.y
+	var d := h * lean
+	for i in METAL.size() - 1:
+		var f0: float = METAL[i][0]
+		var f1: float = METAL[i + 1][0]
+		var c0: Color = _shade(METAL[i][1], k)
+		var c1: Color = _shade(METAL[i + 1][1], k)
+		var y0 := r.position.y + h * f0
+		var y1 := r.position.y + h * f1
+		# x of the left / right edges at height y (top leans right).
+		var l0 := r.position.x + d * (1.0 - f0)
+		var l1 := r.position.x + d * (1.0 - f1)
+		var e0 := r.end.x - d * f0
+		var e1 := r.end.x - d * f1
+		ci.draw_polygon(PackedVector2Array([Vector2(l0, y0), Vector2(e0, y0), Vector2(e1, y1), Vector2(l1, y1)]),
+			PackedColorArray([c0, c0, c1, c1]))
+
+
+static func _shade(c: Color, k: float) -> Color:
+	return c.lightened(k) if k >= 0.0 else c.darkened(-k)
+
+
+## The logo's red slash: a parallelogram at the logo's lean, h tall.
+static func slash(ci: CanvasItem, at: Vector2, w: float, h: float, col := RED, lean := LEAN) -> void:
+	var d := h * lean
+	ci.draw_colored_polygon(PackedVector2Array([Vector2(at.x + d, at.y), Vector2(at.x + d + w, at.y),
+		Vector2(at.x + w, at.y + h), Vector2(at.x, at.y + h)]), col)
+
+
+## The face of a primary button: silver plate + red slash cap (the NS mark).
+class MetalFace:
+	extends Control
+	var button: Button
+	func _ready() -> void:
+		if button:
+			for sig in ["mouse_entered", "mouse_exited", "button_down", "button_up", "focus_entered", "focus_exited"]:
+				button.connect(sig, queue_redraw)
+	func _draw() -> void:
+		var h := size.y
+		var w := size.x
+		# Plate and cap share one lean (the gap between them runs parallel,
+		# as between the logo's S and its slash).
+		var lean := UiStyle.LEAN * 0.72
+		var d := h * lean
+		var cap_w := maxf(9.0, h * 0.22)
+		var gap := maxf(4.0, h * 0.09)
+		var p_end := w - gap - cap_w
+		var plate := Rect2(0, 0, p_end, h)
+		var cap_at := Vector2(p_end - d + gap, 0)
+		if button and button.disabled:
+			UiStyle.slant(self, plate, Color(UiStyle.STEEL, 0.7), lean)
+			UiStyle.slash(self, cap_at, cap_w, h, Color(UiStyle.RED_DEEP, 0.7), lean)
+			return
+		var k := 0.0
+		var hot := button != null and (button.is_hovered() or button.has_focus())
+		if button and button.is_pressed():
+			k = -0.14
+		elif hot:
+			k = 0.05
+		# A soft lift under the plate, then the plate and its top highlight.
+		UiStyle.slant(self, Rect2(Vector2(0, 3), plate.size), Color(0, 0, 0, 0.45), lean)
+		UiStyle.metal(self, plate, lean, k)
+		draw_line(Vector2(d, 1.0), Vector2(p_end, 1.0), Color(1, 1, 1, 0.8), 1.0, true)
+		UiStyle.slash(self, cap_at, cap_w, h, UiStyle.RED_HOT if hot else UiStyle.RED, lean)
+		if button and button.has_focus():
+			UiStyle.slant_outline(self, Rect2(-4, -4, w + 8, h + 8), UiStyle.WHITE, 2.0, lean)
 
 
 ## The logo's red rule: solid in the middle, tapering to nothing at the ends.
