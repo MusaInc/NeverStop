@@ -86,14 +86,17 @@ func level() -> int:
 ##   adapt     how strongly the read on the player (PursuitIntel) shapes things
 ##   grace     s after a spin-out before anyone attacks again (a way out)
 ##   box_after s slow among police before they box the player in
+##   ring      m: with the player slowed, units that aren't boxing or on an
+##             attack hold a perimeter this far out, covering the exits,
+##             instead of piling on (a pile of 13 cars left no way out)
 ##   roadblock random roadblocks (gate guards are separate); spikes with them
 const TACTICS := [
-	{"flank": 0, "reserve": 0, "contain": 0, "adapt": 0.3, "grace": 1.7, "box_after": 2.0, "roadblock": false, "spikes": false, "heli": false},
-	{"flank": 1, "reserve": 1, "contain": 0, "adapt": 0.55, "grace": 1.4, "box_after": 1.5, "roadblock": false, "spikes": false, "heli": false},
-	{"flank": 2, "reserve": 2, "contain": 2, "adapt": 0.75, "grace": 1.1, "box_after": 1.0, "roadblock": true, "spikes": false, "heli": true},
-	{"flank": 2, "reserve": 2, "contain": 3, "adapt": 0.9, "grace": 0.9, "box_after": 1.0, "roadblock": true, "spikes": true, "heli": true},
-	{"flank": 3, "reserve": 3, "contain": 4, "adapt": 1.0, "grace": 0.8, "box_after": 0.9, "roadblock": true, "spikes": true, "heli": true},
-	{"flank": 3, "reserve": 3, "contain": 4, "adapt": 1.0, "grace": 0.7, "box_after": 0.8, "roadblock": true, "spikes": true, "heli": true},
+	{"flank": 0, "reserve": 0, "contain": 0, "adapt": 0.3, "grace": 1.7, "box_after": 2.0, "ring": 34.0, "roadblock": false, "spikes": false, "heli": false},
+	{"flank": 1, "reserve": 1, "contain": 0, "adapt": 0.55, "grace": 1.4, "box_after": 1.5, "ring": 30.0, "roadblock": false, "spikes": false, "heli": false},
+	{"flank": 2, "reserve": 2, "contain": 2, "adapt": 0.75, "grace": 1.1, "box_after": 1.0, "ring": 26.0, "roadblock": true, "spikes": false, "heli": true},
+	{"flank": 2, "reserve": 2, "contain": 3, "adapt": 0.9, "grace": 0.9, "box_after": 1.0, "ring": 22.0, "roadblock": true, "spikes": true, "heli": true},
+	{"flank": 3, "reserve": 3, "contain": 4, "adapt": 1.0, "grace": 0.8, "box_after": 0.9, "ring": 19.0, "roadblock": true, "spikes": true, "heli": true},
+	{"flank": 3, "reserve": 3, "contain": 4, "adapt": 1.0, "grace": 0.7, "box_after": 0.8, "ring": 17.0, "roadblock": true, "spikes": true, "heli": true},
 ]
 
 
@@ -817,7 +820,10 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 		# Slow or stopped among police: they close the gaps round you.
 		if _boxing and u.box_slot >= 0 and d < 45.0:
 			u.state = "box"
-	elif u.state in ["pursue", "ram", "block", "contain", "reserve"]:
+		# The rest hold a perimeter on the exits (see TACTICS "ring").
+		elif _slow_t >= 0.5 and player.speed < 7.0 and not _tail.has(u.id) and d < float(tactics()["ring"]) + 25.0:
+			u.state = "ring"
+	elif u.state in ["pursue", "ram", "block", "contain", "reserve", "ring"]:
 		u.state = "flank" if u.role == "flanker" else ("respond" if u.role != "interceptor" else "intercept")
 	match u.state:
 		"pursue":
@@ -842,6 +848,21 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 			_pit(u, d)
 		"box":
 			_box(u)
+		"ring":
+			# Out to the perimeter on its own bearing (spread round the
+			# player by unit id so they don't all take the same side), then
+			# hold there, nose in.
+			var ring_r: float = tactics()["ring"]
+			var away := c.global_position - pp
+			away.y = 0.0
+			away = away.normalized() if away.length() > 0.5 else player_fwd
+			away = away.rotated(Vector3.UP, (float(u.id % 5) - 2.0) * 0.12)
+			var spot := pp + away * ring_r
+			var dd := c.global_position.distance_to(spot)
+			drv.direct_target = spot
+			drv.speed_cap = clampf(dd * 0.6, 0.0, 12.0)
+			if dd < 4.0:
+				drv.brake_hold = true
 		"flank":
 			# Down the alternative route; the shared field leads there.
 			_route(u, flank_field if flank_field else chase_field)
