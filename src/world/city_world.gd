@@ -3011,7 +3011,12 @@ func chunk_props(key: Vector2i) -> Array:
 	var missing := _broken_snapshot()
 	var out: Array = []
 	var i := 0
-	var verge_keep := 2 if prop_density >= 0.75 else 1
+	# Trees thin no further than Medium's density on any preset: on Low the
+	# 0.5 density plus one verge tree in three emptied the parks (audit VD-13),
+	# while trees are instanced, LOD-faded and cheap next to how much they
+	# shape a street. Lamps, units and furniture still thin with the preset.
+	var tree_density := maxf(prop_density, 0.8)
+	var verge_keep := 2
 	# A planted tree reserves its cell. Otherwise pick one verge tree per cell.
 	var holder := {}
 	for p in _props_by_chunk.get(key, []):
@@ -3028,6 +3033,7 @@ func chunk_props(key: Vector2i) -> Array:
 		var xf: Transform3D = p[1]
 		var thinned := prop_density < 1.0 and fmod(i * 0.618, 1.0) > prop_density
 		if kind == "tree" or kind == "tree_tall":
+			thinned = tree_density < 1.0 and fmod(i * 0.618, 1.0) > tree_density
 			var spot := _tree_position_key(xf.origin)
 			var planted := _planter_spots.has(spot)
 			var rank := hash(spot)
