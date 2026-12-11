@@ -1,3 +1,31 @@
+# Status: 2026-12-11 (performance & visual-integrity pass, 3.4.0, branch `perf-overhaul`)
+
+Owner: "complete a full final pass for never stop". This finishes the
+performance pass an earlier session started from the third-party audit;
+full write-up with every change and measurement in `docs/PERF_PASS_2026-12.md`.
+
+- **CPU, measured against 3.3.0 back to back**: chase frame time −24 % avg and
+  −29 % p99 (no frames over 33 ms, was 1.3 %), swarm −8 %, Sky Tournament the
+  same but 57 MB less memory. Police / traffic think on staggered ticks and
+  the police re-route bug is fixed (no behaviour removed); the world behind
+  the Garage is paused; dents patch meshes in place on a worker.
+- **Rendering**: 6 % fewer draw calls and 9 % fewer primitives in a swarm; the
+  building shader no longer uses `discard` (keeps Apple GPUs' hidden-surface
+  removal); rain splashes, sparks, glass, Skyport hangars, Spin Arena and
+  Sky Arena geometry fixed (audit VD-01…18, see the doc).
+- **Default look is now Clean** (4× MSAA, no post pass): sharper, no jagged
+  edges or window moiré. Old saves on Crisp move once; Crisp stays in Settings.
+  Separate commit, revertible on its own.
+- **Adaptive performance** (`FrameGovernor` rewritten): GPU pressure lowers the
+  3D render scale in coarse steps, CPU pressure holds 30 fps, memory pressure
+  trims caches.
+- **Tests**: unit 66/66; game 24/27 then the three misses (`2e`, `2h`, `2j`)
+  passed on rerun; `2h` also fails on 3.3.0 (pre-existing flakiness).
+- **Store**: the screenshot set drops the Rooftop Rumble panel for the Sky
+  Tournament; the campaign still has to be re-rendered with the new logo.
+- Nothing measured on an Apple GPU: the device checklist is at the end of the
+  perf doc and has to be done before App Store review.
+
 # Status: 2026-12-11 (Sky Tournament + ear pass, 3.3.0, branch `sky-tournament`)
 
 Owner: "finish never stop updates and improve sound effects – they are accurate but annoying, especially sirens", then "push testflight".

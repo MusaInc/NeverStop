@@ -94,7 +94,7 @@ submissions until the new questionnaire is answered.
 ## Screenshots
 
 Campaign: `store/campaign.json` + `tools/store_campaign_shots.sh` (genuine
-renders of the 3.1.2 build at the exact store sizes, native 3D resolution) +
+renders of the 3.4.0 build at the exact store sizes, native 3D resolution) +
 `tools/store_campaign.py` (headline, red slash, NS logo over a dark vignette;
 the game frame itself is never retouched).
 
@@ -105,7 +105,7 @@ the game frame itself is never retouched).
 | 3 | BUILT TO SURVIVE | Workshop: a fully kitted muscle car |
 | 4 | TOTAL CHAOS | cinematic camera, a heat-5 swarm |
 | 5 | YOUR CAR. YOUR RULES. | Garage showroom |
-| 6 | NOWHERE IS SAFE | districts, weather and the rooftop arena |
+| 6 | NOWHERE IS SAFE | districts, weather and the Sky Tournament |
 | 7 | HOW LONG CAN YOU LAST? | heat 6 at night with HUD |
 
 * `store/screenshots/iphone69/`: 2868 × 1320 (6.9″ iPhone landscape; Apple scales it to the smaller iPhone sizes)
