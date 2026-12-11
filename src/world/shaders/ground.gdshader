@@ -216,8 +216,13 @@ void fragment() {
 		float ring = step(0.3, fract(hw * 2.0)) * step(fract(hw * 2.0), 0.7);
 		hw -= 0.25 * ring;
 		float a = abs(rf.x);
-		bool on = a < hw;
 		float other = rf.w;                     // metres from the nearest other road's kerb (< 0: junction)
+		// On the carriageway: inside this road's kerbs, or inside a junction
+		// box (VD-03: hw comes from the nearest texel, so in a box's corners
+		// the offset from that road's centre passes its half width; those
+		// corners lost the junction's wear and pooling and showed as a sharp
+		// lighter rectangle in the rain). Same test as `kerb` below.
+		bool on = a < hw || other < 0.0;
 		// Metres from the nearest kerb line (negative on the road).
 		float kerb = min(a - hw, other);
 		kerb_dist = kerb;

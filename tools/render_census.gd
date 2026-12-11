@@ -89,7 +89,7 @@ func _attribution() -> void:
 		if b and b.mesh and b.mesh.resource_path == "":
 			dented += 1
 	print("ATTRIB   (%d of %d bodies are runtime mesh copies – no import LODs)" % [dented, cvs.size()])
-	for group in [["CityWorld", "Walkers"], ["CityWorld", "Traffic_"], ["Traffic", "Cars_"], ["CityWorld", "Props_"], ["CityWorld", "Detail"], ["Hinterland", ""], ["Landforms", ""], ["VehicleFx", ""], ["CityWorld", "Furniture"]]:
+	for group in [["CityWorld", "Walkers"], ["CityWorld", "Traffic_"], ["Traffic", "Cars_"], ["CityWorld", "Props_"], ["CityWorld", "Detail"], ["Hinterland", ""], ["Landforms", ""], ["VehicleFx", ""], ["CityWorld", "Furniture"], ["CityWorld", "Shopfronts"], ["CityWorld", "Foliage"], ["CityWorld", "Trees"]]:
 		var hidden: Array = []
 		for n in get_tree().root.find_children("*", "GeometryInstance3D", true, false):
 			var gi := n as GeometryInstance3D
