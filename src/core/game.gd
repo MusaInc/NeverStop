@@ -8,6 +8,7 @@ extends Node3D
 ##   --play                 skip the menu, start a run
 ##   --car=<id>             player car         --start=<spot id>
 ##   --bot                  autopilot drives the player car
+##   --style=casual|drifter|rammer|nos|erratic|looper|slow   autopilot driving style (bench / AI tests)
 ##   --heat=<n>             start at heat n    --seed=<n>
 ##   --shot=<png> --shot-at=<s,s,...>   timed screenshots then quit
 ##   --quit-after=<s>       quit after s seconds (benchmarks)
@@ -66,6 +67,11 @@ var car_id := "kestrel"
 var last_result := {}
 var _bust_t := -1.0
 var _bot_t := 0.0
+## Test / bench player styles for the autopilot (--style=...): casual,
+## drifter, rammer, nos, erratic, looper, slow; "" = the default evader.
+var _style_t := 0.0
+var _loop_pts: Array = []
+var _loop_i := 0
 var _shots: Array = []
 var _shot_path := ""
 var _time := 0.0
@@ -1552,9 +1558,23 @@ func _drive_bot(dt: float) -> void:
 				kit.charges = kit.max_charges
 			if not kit.drop():
 				kit.jump()
-	if _bot_t <= 0.0 or (bot.remaining() < 15 and _bot_t < 5.0):
+	var style := str(args.get("style", ""))
+	_style_t -= dt
+	var u_turn := style == "erratic" and _style_t <= 0.0 and state == State.PLAYING
+	if u_turn:
+		_style_t = rng.randf_range(7.0, 12.0)
+	if style == "looper" and _loop_pts.is_empty():
+		var o := player.global_position
+		for k in 4:
+			var a := TAU * k / 4.0
+			_loop_pts.append(o + Vector3(cos(a), 0.0, sin(a)) * 170.0)
+	if style == "looper" and (_loop_pts[_loop_i] as Vector3).distance_to(player.global_position) < 70.0:
+		_loop_i = (_loop_i + 1) % _loop_pts.size()
+		_bot_t = 0.0
+	if u_turn or _bot_t <= 0.0 or (bot.remaining() < 15 and _bot_t < 5.0):
 		_bot_t = 1.5
-		var near := net.nearest(player.global_position, -player.global_basis.z, 40.0)
+		# (Erratic: now and then turn round and go back the way it came.)
+		var near := net.nearest(player.global_position, player.global_basis.z if u_turn else -player.global_basis.z, 40.0)
 		if not near.is_empty():
 			# Evade like a player would: of a few onward routes, take the one
 			# that ends furthest from the police and stays straightest.
@@ -1565,7 +1585,7 @@ func _drive_bot(dt: float) -> void:
 			var best := PackedVector3Array()
 			var best_s := -INF
 			for k in 5:
-				var path := net.wander(near["lane"], near["s"], 320.0, rng, 0.45)
+				var path := net.wander(near["lane"], near["s"], 320.0, rng, 0.8 if style == "erratic" else 0.45)
 				if path.size() < 4:
 					continue
 				var end := path[-1]
@@ -1577,13 +1597,44 @@ func _drive_bot(dt: float) -> void:
 				for i in range(2, path.size() - 2, 4):
 					turn += absf((path[i] - path[i - 2]).normalized().angle_to(path[i + 2] - path[i]))
 				sc -= turn * 0.6
+				if style == "looper":
+					# Round the same few blocks, whatever the police do.
+					sc = -end.distance_to(_loop_pts[_loop_i])
+				elif style == "drifter":
+					sc += turn * 1.2   # (likes corners)
 				if sc > best_s:
 					best_s = sc
 					best = path
 			if not best.is_empty():
 				bot.set_path(best)
 	bot.skill = 0.95 if state == State.PLAYING else 0.88
+	bot.direct_target = Vector3.INF
+	bot.ram = false
+	bot.speed_cap = 999.0
+	match style:
+		"casual":
+			bot.skill = 0.86
+			bot.speed_cap = 21.0
+		"slow":
+			bot.speed_cap = 6.0
+		"drifter":
+			bot.use_handbrake = true   # (a handbrake dab on a tight turn starts a held drift)
+		"rammer":
+			# Goes for any police car close in front of it.
+			var fwd := -player.global_basis.z
+			var best_d := 38.0
+			for u in director.units:
+				if u.car and u.alive():
+					var to: Vector3 = u.car.global_position - player.global_position
+					var dd := to.length()
+					if dd < best_d and to.normalized().dot(fwd) > 0.35:
+						best_d = dd
+						bot.direct_target = u.car.global_position
+						bot.direct_vel = u.car.linear_velocity
+						bot.ram = true
 	bot.update(dt, get_world_3d().direct_space_state)
+	if style == "nos" and state == State.PLAYING:
+		player.nitro = absf(player.steer) < 0.25 and player.speed > 12.0 and player.nitro_amount > 0.12
 
 
 var _selftest_start := Vector3.INF
@@ -1752,6 +1803,14 @@ func _bench_report() -> void:
 		100.0 * pr["windshield"] / n, pr["ahead"] / n, pr["behind"] / n, pr["side"] / n, pr["close_ahead"], pr["close_behind"]])
 	if director.get("ambush") != null:
 		print("BENCH ambush: %s  not staged: %s" % [director.ambush.stats, director.ambush.fails])
+	var cb: Dictionary = director.combat
+	var ct := maxf(float(cb["time"]), 1.0)
+	print("BENCH police: would-bust %d  contacts %d (%.1f/min)  touches %d (fast %d)  spins %d  pits %d  police self-wrecks %d  wrecked by player %d  within 25 m %.0f%%  nearest avg %.0f m  hit by %s  states %s" % [
+		int(cb.get("would_bust", 0)), cb["contacts"], float(cb["contacts"]) / ct * 60.0, int(cb.get("touches", 0)), int(cb.get("fast_touches", 0)),
+		cb["spins"], cb["pits"], cb["self_wrecks"], cb["player_wrecks"], 100.0 * float(cb["near_t"]) / ct,
+		float(cb["nearest_sum"]) / maxf(float(cb["nearest_n"]), 1.0), cb.get("hit_by", {}), cb.get("states", {})])
+	if director.get("intel") != null:
+		print("BENCH intel: %s" % director.intel.report())
 	# The run itself (pursuit audit: every car, every district, long chases).
 	var sm: Dictionary = score.summary()
 	print("BENCH run: car %s start %s  time %.0f s  score %d  heat %d  health %.2f  panels off %d  rolls %d  wrecked %d  near misses %d  top %d km/h  dist %.1f km  bust peak %.2f  touches %d (fast %d)" % [

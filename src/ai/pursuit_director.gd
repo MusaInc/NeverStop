@@ -1545,8 +1545,11 @@ func _heli_update() -> void:
 # ---------------------------------------------------------------- capture
 ## Benchmarks / pressure tests (--nobust): the chase never ends.
 var no_bust := false
+## With busts off (benches, tests) the meter still runs in the shadow and
+## counts the busts that would have happened (combat["would_bust"]).
+var _shadow_bust := 0.0
 func _bust_update(dt: float, pp: Vector3) -> void:
-	if busted_flag or no_bust:
+	if busted_flag:
 		return
 	var near := 0
 	for u in units:
@@ -1558,10 +1561,18 @@ func _bust_update(dt: float, pp: Vector3) -> void:
 		rate = 0.45 + near * 0.15
 	elif slow and near > 0:
 		rate = 0.22 + 0.14 * near
+	var m := _shadow_bust if no_bust else bust
 	if rate > 0.0:
-		bust = minf(1.0, bust + rate * dt)
+		m = minf(1.0, m + rate * dt)
 	else:
-		bust = maxf(0.0, bust - dt * (0.9 if player.speed > 8.0 else 0.35))
+		m = maxf(0.0, m - dt * (0.9 if player.speed > 8.0 else 0.35))
+	if no_bust:
+		_shadow_bust = m
+		if m >= 1.0:
+			_shadow_bust = 0.0
+			combat["would_bust"] = int(combat.get("would_bust", 0)) + 1
+		return
+	bust = m
 	if bust >= 1.0:
 		busted_flag = true
 		busted.emit()
