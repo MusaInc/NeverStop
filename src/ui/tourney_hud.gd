@@ -133,7 +133,8 @@ func _safe() -> Rect2:
 
 
 func _process(dt: float) -> void:
-	if t == null or t.racers.is_empty() or t.phase == Tournament.Phase.DONE or not is_instance_valid(t.me.car):
+	if t == null or t.racers.is_empty() or t.phase == Tournament.Phase.DONE or not is_instance_valid(t.me.car) \
+			or (game and game.args.has("clean")):
 		visible = false
 		return
 	visible = true
