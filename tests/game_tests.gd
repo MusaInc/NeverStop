@@ -1487,8 +1487,34 @@ func test_2k_police_adapt_to_style() -> void:
 				var nr: Dictionary = game.net.nearest(o + Vector3(cos(a), 0.0, sin(a)) * 160.0, Vector3.ZERO, 60.0)
 				if not nr.is_empty():
 					loop.append(nr["pos"])
+		# The erratic player is driven up and down one lane by the test, turning
+		# round every 6 s (the autopilot is usually boxed in at heat 4 and
+		# never gets the 4 m/s a reversal needs, so the check was luck).
+		var shuttle := PackedVector3Array()
+		var sh_i := 0
+		var sh_dir := 1
+		if style == "erratic":
+			game.args.erase("bot")
+			var nr: Dictionary = game.net.nearest(game.player.global_position, Vector3.ZERO, 60.0)
+			if not nr.is_empty():
+				shuttle = game.net.lanes[int(nr["lane"])]
+				sh_i = clampi(int(float(nr["s"]) / 3.0), 0, shuttle.size() - 1)
 		for i in 50:
-			if loop.size() > 4:
+			if shuttle.size() > 8:
+				for j in 4:
+					if (i * 4 + j) % 12 == 11:
+						sh_dir = -sh_dir
+					var nxt := sh_i + sh_dir * 3   # 9 m per 0.5 s = 18 m/s
+					if nxt < 0 or nxt >= shuttle.size():
+						sh_dir = -sh_dir
+						nxt = clampi(sh_i + sh_dir * 3, 0, shuttle.size() - 1)
+					var dir := shuttle[nxt] - shuttle[sh_i]
+					dir.y = 0.0
+					dir = dir.normalized() if dir.length() > 0.1 else Vector3.FORWARD
+					sh_i = nxt
+					game.player.place(Transform3D(Basis.looking_at(dir, Vector3.UP), shuttle[sh_i] + Vector3.UP * 0.4), dir * 18.0)
+					await _frames(30)
+			elif loop.size() > 4:
 				# A lap every ~12 s at 20 m/s (five 0.5 s steps per frame block of 120).
 				for j in 4:
 					var k := (i * 4 + j) % loop.size()

@@ -139,7 +139,13 @@ samples 4×/s, and the ring state is a direct target (no path-finding).
 
 ## 5. Tests
 
-Unit suite 66/66 passed with the ring change (build/audit/ring_tests.log). Game suite results: see that log (2e/2h/z are known-flaky).
+Unit suite 66/66; game suite 27/28 on the ring tree (build/audit/ring_tests.log).
+The one failure was the new test 2k's erratic half ("turning round is
+noticed", reverse peak 0.00): it relied on the autopilot turning round, which
+it can't do while boxed in at heat 4. The test now drives the U-turns itself
+(a shuttle up and down one lane, turning every 6 s), as it already did for the
+looper; 2k then passed 2 of 2 (build/audit/t2k_1.log, t2k_2.log). 3.4.0 went to
+TestFlight from 04bbcfe (run 48898192437, green) before this test-only fix.
 
 ## 6. Limitations
 
@@ -148,6 +154,9 @@ Unit suite 66/66 passed with the ring change (build/audit/ring_tests.log). Game 
 * The evaluation autopilot is poor at escaping, so it can't show whether a
   skilled player now finds the police smarter on open roads; it mostly
   measures close-quarters fighting.
+* Shuttling up and down one street also reads as circling (circle 1.0 in
+  test 2k's erratic run), so containment posts go up for it as if it were a
+  loop.
 * Adaptation counters reset each chase by design; nothing is learned
   across sessions.
 * Game tests 2e/2h/z were already flaky before this pass (random traffic
