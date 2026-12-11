@@ -834,7 +834,8 @@ func _draw_threats(vp: Vector2) -> void:
 		return
 	var blink := fmod(Time.get_ticks_msec() / 1000.0 * 4.0, 1.0) < 0.5
 	var col := UiStyle.RED if blink else UiStyle.BLUE
-	var ctr := vp * 0.5
+	var ctr := _safe.get_center() if _safe.has_area() else vp * 0.5   # (VD-17: inside the safe area)
+	var half := _safe.size if _safe.has_area() else vp
 	for th in director.ambush.threats():
 		var p: Vector3 = th["pos"] + Vector3.UP * 1.0
 		var behind := cam.is_position_behind(p)
@@ -857,7 +858,7 @@ func _draw_threats(vp: Vector2) -> void:
 				dir = Vector2(0, -1)
 			dir = dir.normalized()
 			# Onto an ellipse inside the safe area.
-			var e := Vector2(vp.x * 0.42, vp.y * 0.38)
+			var e := Vector2(half.x * 0.42, half.y * 0.38)
 			var at := ctr + dir * e
 			var tip := at + dir * 18.0
 			var side := Vector2(-dir.y, dir.x) * 13.0
@@ -909,7 +910,8 @@ func _draw_gate_pointer(vp: Vector2, d: float) -> void:
 	var p: Vector3 = getaway.target + Vector3.UP * 4.0
 	var behind := cam.is_position_behind(p)
 	var sp := cam.unproject_position(p)
-	var ctr := vp * 0.5
+	var ctr := _safe.get_center() if _safe.has_area() else vp * 0.5   # (VD-17: inside the safe area)
+	var half := _safe.size if _safe.has_area() else vp
 	var col := Getaway.COL.lightened(0.15)
 	if not behind and Rect2(Vector2(50, 50), vp - Vector2(100, 100)).has_point(sp):
 		var r := clampf(1400.0 / maxf(d, 1.0), 9.0, 18.0)
@@ -926,7 +928,7 @@ func _draw_gate_pointer(vp: Vector2, d: float) -> void:
 	if dir.length() < 1.0:
 		dir = Vector2(0, 1)
 	dir = dir.normalized()
-	var at := ctr + dir * Vector2(vp.x * 0.36, vp.y * 0.32)
+	var at := ctr + dir * Vector2(half.x * 0.36, half.y * 0.32)
 	var tip := at + dir * 22.0
 	var side := Vector2(-dir.y, dir.x) * 14.0
 	var tri := PackedVector2Array([tip, at + side, at + dir * 6.0, at - side])

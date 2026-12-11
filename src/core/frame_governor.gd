@@ -275,7 +275,10 @@ func _trim_memory(why: String) -> void:
 		var c: Car = (v as CarVisual).car
 		if c and c.spec.has("body"):
 			keep.append(String(c.spec["body"]))
+	for k in CarVisual.dent_pinned:
+		keep.append(String(k))
 	CarVisual.trim_caches(keep)
+	VehicleTex.trim_unused(keep)
 	for w in get_tree().root.find_children("*", "CityWorld", true, false):
 		(w as CityWorld).evict_chunk_cache()
 	print("FrameGovernor: memory trim (%s), %.0f MB" % [why, float(last["mem_mb"])])

@@ -295,13 +295,18 @@ func _draw_countdown(vp: Vector2) -> void:
 	var f := 1.0 - fmod(left, 1.0)
 	var size := int(130 + 40 * (1.0 - f))
 	var a := clampf(2.0 - f * 1.4, 0.0, 1.0)
-	var w := UiStyle.text_width(txt, size, "display")
+	# (VD-15: measured with the font it is drawn in – it sat off centre –
+	# and the rule line kept clear of the digit's largest size, on a plate:
+	# it ran into the "3" over the bright track.)
+	var w := UiStyle.text_width(txt, size, "black")
 	var y := vp.y * 0.45 + size * 0.35
 	UiStyle.text(self, Vector2(vp.x * 0.5 - w * 0.5 + 4, y + 4), txt, size, Color(0, 0, 0, 0.5 * a), "black")
 	UiStyle.text(self, Vector2(vp.x * 0.5 - w * 0.5, y), txt, size, Color(UiStyle.WHITE, a), "black")
 	var sub := t.venue_rule().to_upper()
 	var sw := UiStyle.text_width(sub, 18, "black")
-	UiStyle.text(self, Vector2(vp.x * 0.5 - sw * 0.5, vp.y * 0.45 + 110), sub, 18, Color(UiStyle.WHITE, 0.9), "black")
+	var sy := vp.y * 0.45 + 170 * 0.35 + 46
+	draw_rect(Rect2(vp.x * 0.5 - sw * 0.5 - 16, sy - 19, sw + 32, 27), Color(0, 0, 0, 0.42))
+	UiStyle.text(self, Vector2(vp.x * 0.5 - sw * 0.5, sy), sub, 18, Color(UiStyle.WHITE, 0.92), "black")
 
 
 func _draw_go(vp: Vector2) -> void:
@@ -414,6 +419,7 @@ func _draw_tags(vp: Vector2) -> void:
 			continue
 		list.append([d, rc, p])
 	list.sort_custom(func(a, b): return a[0] < b[0])
+	var placed: Array[Rect2] = []
 	for e in list.slice(0, 8):
 		var rc: Tournament.Racer = e[1]
 		var sp := cam.unproject_position(e[2])
@@ -423,6 +429,19 @@ func _draw_tags(vp: Vector2) -> void:
 		var nm := rc.label()
 		var size := 13 if float(e[0]) < 30.0 else 11
 		var w := UiStyle.text_width(nm, size, "semibold")
+		# (VD-15: nearer tags first; a farther one that would overlap moves
+		# up a step at a time into clear space, or isn't drawn.)
+		var box := Rect2(sp.x - w * 0.5 - 16, sp.y - 16, w + 26, 20)
+		var clear := false
+		for step in 4:
+			if not placed.any(func(r: Rect2) -> bool: return r.grow(1.0).intersects(box)):
+				clear = true
+				break
+			box.position.y -= 22.0
+			sp.y -= 22.0
+		if not clear:
+			continue
+		placed.append(box)
 		var is_focus := t.focus_car() == rc.car
 		UiStyle.slant(self, Rect2(sp.x - w * 0.5 - 16, sp.y - 16, w + 26, 20), Color(0, 0, 0, 0.55 * a), 0.25)
 		draw_circle(Vector2(sp.x - w * 0.5 - 7, sp.y - 6), 4.0, Color(rc.colour(), a))

@@ -157,6 +157,7 @@ void fragment() {
 	float camera_distance = length(VERTEX);
 	vec3 c = COLOR.rgb;
 	vec2 p = UV;
+	float sage = -1.0;   // street_age(p), computed once on first use
 	float n = vnoise(p * 0.35) * 0.6 + vnoise(p * 2.1) * 0.4;
 	float near = 1.0 - smoothstep(70.0, 240.0, camera_distance);  // fine detail fades out (no shimmer)
 	float aa = max(fwidth(p.x) + fwidth(p.y), 0.004) * 0.6;
@@ -238,7 +239,8 @@ void fragment() {
 			agg *= pbr_on ? 0.26 : 1.0;  // Subtle grain under the photo's finer aggregate.
 			albedo *= 1.0 + 0.32 * agg;
 			rough = 0.86 - 0.08 * agg;
-			float sa = street_age(p);
+			if (sage < 0.0) { sage = street_age(p); }
+			float sa = sage;
 			// Broken surfacing, where water has widened existing cracks.
 			float cn = vnoise(p * 0.45 + vnoise(p * 0.11) * 2.5);
 			// (Hairlines: as a line shrinks below a pixel it fades instead of
@@ -456,7 +458,8 @@ void fragment() {
 				albedo = c * 1.12 * (0.95 + 0.1 * hash12(vec2(floor(ka_along), hw))) * (1.0 - 0.2 * j * near);
 				albedo *= 1.0 - 0.18 * (1.0 - smoothstep(0.0, 0.06, kerb));
 				// Worn kerbs: chipped, scuffed and darker on older streets.
-				float ka = street_age(p);
+				if (sage < 0.0) { sage = street_age(p); }
+			float ka = sage;
 				albedo *= 1.0 - 0.22 * ka * step(0.72, hash12(floor(p / 0.9) + 5.0)) * near;
 				albedo *= 1.0 - 0.1 * ka * vnoise(p * 2.3);
 			} else if (kerb < 3.15) {
@@ -472,7 +475,8 @@ void fragment() {
 				albedo = c * mix(0.83, 1.02, hash12(id)) * (1.0 - grout_dark * joint * near);
 				rough = mix(0.81, 0.95, hash12(id + 11.0));
 				albedo *= 1.0 - 0.08 * step(0.97, hash12(id + 3.0)) * near;  // the odd stained slab
-				float pa = street_age(p);
+				if (sage < 0.0) { sage = street_age(p); }
+			float pa = sage;
 				// Chewing gum spots, drip stains and (older streets) weeds in
 				// the joints and a cracked slab here and there.
 				vec2 gq = floor(p / 0.3);
@@ -549,7 +553,8 @@ void fragment() {
 			float furnishing = smoothstep(0.30, 0.43, kerb) * (1.0 - smoothstep(0.97, 1.08, kerb));
 			float boundary = band(kerb - 3.11, 0.043, aa) * (1.0 - smoothstep(0.07, 0.29, aa));
 			albedo *= (1.0 - 0.22 * furnishing - 0.19 * boundary);
-			float foot_age = street_age(p);
+			if (sage < 0.0) { sage = street_age(p); }
+			float foot_age = sage;
 			float edge_dust = (1.0 - smoothstep(0.26, 1.27, kerb)) * (0.28 + n * 0.72);
 			float drip_stains = smoothstep(0.61, 0.84, n * 0.46 + vnoise(p * 0.57 + 97.0) * 0.54);
 			albedo = mix(albedo, albedo * vec3(0.69, 0.63, 0.57), edge_dust * (0.34 + 0.66 * foot_age) * near);
@@ -632,7 +637,8 @@ void fragment() {
 	// pale stone and flat grey): broad grime and tar patches by the street's
 	// age, a dust tone on the paving. Low frequency only – nothing shimmers.
 	if (!shore && flat_top && (asphalt || pave)) {
-		float wa = street_age(p);
+		if (sage < 0.0) { sage = street_age(p); }
+			float wa = sage;
 		float g1 = vnoise(p * 0.06 + 41.0) * 0.55 + vnoise(p * 0.21 + 5.0) * 0.3 + vnoise(p * 0.7 + 9.0) * 0.15;
 		albedo *= 1.0 - (0.08 + 0.2 * wa) * smoothstep(0.36, 0.84, g1);
 		if (pave) {
@@ -729,8 +735,11 @@ void fragment() {
 	}
 	if (rain > 0.02 && !shore && flat_top && (asphalt || pave)) {
 		float sp = rain_splash(p, camera_distance, aa, rain, TIME);
-		vec3 drop_col = mix(sky_horizon * 0.9 + vec3(0.12), vec3(0.55, 0.42, 0.3), night);
-		EMISSION += drop_col * sp * (0.55 + 0.45 * max(puddle, surface_wet));
+		// (VD-04: was sky_horizon * 0.9 + 0.12 – near-white chalk rings on
+		// dark wet asphalt. A splash is water catching the same sky the wet
+		// road reflects: a dim sky tint, brighter in standing water.)
+		vec3 drop_col = mix(sky_horizon * 0.34 + vec3(0.02), vec3(0.22, 0.17, 0.12), night);
+		EMISSION += drop_col * sp * (0.35 + 0.65 * max(puddle, surface_wet));
 		rough = mix(rough, 0.05, sp);
 	}
 	ALBEDO = albedo;

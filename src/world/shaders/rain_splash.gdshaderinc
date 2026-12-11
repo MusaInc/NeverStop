@@ -21,8 +21,12 @@ float rain_splash(vec2 p, float dist, float aa_, float amount, float t) {
 	float on = step(hash12(cell + k * 2.17), amount * 0.85);
 	float r = length(fract(sc) - at) / 2.2;   // (metres)
 	float life = 1.0 - smoothstep(0.02, 0.2, ph);
-	float crown = (1.0 - smoothstep(0.004, 0.012, abs(r - ph * 0.55))) * life;
-	float impact = (1.0 - smoothstep(0.006, 0.02, r)) * (1.0 - smoothstep(0.0, 0.05, ph));
+	// (VD-04: a ring finer than the pixel footprint is widened and dimmed in
+	// proportion – same light, no hard aliased chalk lines.)
+	float cw = max(0.008, aa_ * 0.6);
+	float crown = (1.0 - smoothstep(cw * 0.5, cw * 1.5, abs(r - ph * 0.55))) * life * (0.008 / cw);
+	float iw = max(0.012, aa_ * 0.8);
+	float impact = (1.0 - smoothstep(iw * 0.5, iw * 1.6, r)) * (1.0 - smoothstep(0.0, 0.05, ph)) * (0.012 / iw);
 	return (crown * 0.75 + impact) * on
 		* (1.0 - smoothstep(12.0, 26.0, dist)) * (1.0 - smoothstep(0.04, 0.15, aa_));
 }

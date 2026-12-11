@@ -1495,6 +1495,12 @@ static func _finish_warm_async(path: String, c: Dictionary, pm_all: Array, plist
 
 ## Release cached mesh/damage/part arrays for vehicle bodies not in `keep_bodies`.
 static func trim_caches(keep_bodies: Array = []) -> void:
+	# (The shared traffic bodies stay: civilians respawn all chase long, and
+	# a reload from disk mid-chase is a hitch – as VehicleTex.trim_unused.)
+	keep_bodies = keep_bodies.duplicate()
+	for k in _mesh_cache.keys():
+		if String(k).begins_with("civ_") and k not in keep_bodies:
+			keep_bodies.append(k)
 	for k in _mesh_cache.keys():
 		if k not in keep_bodies:
 			_mesh_cache.erase(k)

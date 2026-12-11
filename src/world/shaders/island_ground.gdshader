@@ -400,7 +400,7 @@ void fragment() {
 	SPECULAR = is_paved ? (0.25 + 0.18 * surface_wet + 0.32 * puddle + 0.09 * sheen) : 0.25;
 	if (is_paved && rain > 0.02 && v_wn.y > 0.9) {
 		float sp = rain_splash(p, v_dist, aa, rain, TIME);
-		emit += mix(sky_horizon * 0.9 + vec3(0.12), vec3(0.55, 0.42, 0.3), night) * sp * (0.55 + 0.45 * max(puddle, surface_wet));
+		emit += mix(sky_horizon * 0.34 + vec3(0.02), vec3(0.22, 0.17, 0.12), night) * sp * (0.35 + 0.65 * max(puddle, surface_wet));   // (VD-04, as ground.gdshader)
 	}
 	// Persistent bridge lighting, independent of the camera light pool.
     if (bridge_lit_length > 18.0) {

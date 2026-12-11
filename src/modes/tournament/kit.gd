@@ -115,6 +115,10 @@ static func gloss(c: Color, rough := 0.35, metal := 0.0) -> StandardMaterial3D:
 	m.albedo_color = c
 	m.roughness = rough
 	m.metallic = metal
+	# Bounce from the lit course below (VD-15: the arches' undersides were
+	# pitch black at night – only the sky's ambient reached them).
+	m.emission_enabled = true
+	m.emission = c * 0.05
 	_mats[key] = m
 	return m
 

@@ -449,12 +449,22 @@ func spawn_player(id: String) -> void:
 	# the first crash of the run never stalls on it.
 	CarVisual.dent_pinned.clear()
 	CarVisual.pin_dent_cache(String(player.spec["body"]))
+	# A different mode than last run: drop what the old one cached (the
+	# tournament's rival bodies, bakes and dent data) – it isn't coming back.
+	var mode_changed := _cache_mode != "" and _cache_mode != mode
+	_cache_mode = mode
 	# (Police bodies only where there are police: in the tournament and the
 	# battles they were ~36 MB of dent data nobody used, and pushed the
 	# rivals' bodies past the cache's limit.)
 	if not (is_battle() or is_tournament()):
 		for pk in CarCatalog.POLICE:
 			CarVisual.pin_dent_cache(String(CarCatalog.POLICE[pk]["body"]))
+	if mode_changed:
+		var keep: Array = [String(player.spec["body"])]
+		for k in CarVisual.dent_pinned:
+			keep.append(String(k))
+		CarVisual.trim_caches(keep)
+		VehicleTex.trim_unused(keep)
 	if audio:
 		audio.set_player(player)
 	if kit:
@@ -549,7 +559,7 @@ func start_run() -> void:
 	hud.visible = not args.has("clean")
 	hud.end_presentation()
 	if not is_battle() and mode == "chase":
-		var where := str(Progression.STARTS.get(SaveData.data.get("start", "downtown"), Progression.STARTS["downtown"])["name"])
+		var where := str(Progression.STARTS.get(str(args.get("start", SaveData.data.get("start", "downtown"))), Progression.STARTS["downtown"])["name"])   # (VD-18: the spot actually used)
 		hud.intro_card("PURSUIT", "%s  /  %s" % [where.to_upper(), str(CarCatalog.CARS.get(car_id, {}).get("name", "")).to_upper()])
 	touch.visible = hud.touch_mode and not args.has("clean")
 	if audio:
@@ -580,6 +590,9 @@ func start_mode(m: String) -> void:
 		return
 	mode = m
 	start_run()
+
+
+var _cache_mode := ""   # the mode the vehicle caches were last filled for
 
 
 func is_battle() -> bool:

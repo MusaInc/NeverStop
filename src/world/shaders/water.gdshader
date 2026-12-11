@@ -138,18 +138,22 @@ void fragment() {
 	// non-periodic coastal swell character with ~30% less fragment ALU.
 	for (int i = 0; i < 7; i++) {
 		float fi = float(i);
-		float ang = wind + (fract(fi * 0.618034) - 0.5) * mix(1.6, 2.4, fi / 6.0);
-		vec2 dir = vec2(cos(ang), sin(ang));
-		float c = sqrt(9.81 * L / 6.28318);
-		c = min(c, sqrt(9.81 * max(depth, 0.4)));            // (shallow water slows it)
-		float group = 0.45 + 0.9 * vnoise(p0 * (0.004 + 0.0018 * fi) + dir * TIME * 0.02 + fi * 7.3);
-		float a = L * 0.022 * sw * group * (i < 3 ? 1.0 : 0.85);
 		float fade = 1.0 - smoothstep(L * 0.05, L * 0.2, fp);
 		if (i >= 5) {
 			fade *= near;
 		}
-		w += wave(p, dir, L, a, c) * fade;
-		amp_sum += a * fade;
+		// (A train faded out entirely adds nothing: skip its noise and trig –
+		// most of the sea on screen is far enough that the short ones are.)
+		if (fade > 0.0) {
+			float ang = wind + (fract(fi * 0.618034) - 0.5) * mix(1.6, 2.4, fi / 6.0);
+			vec2 dir = vec2(cos(ang), sin(ang));
+			float c = sqrt(9.81 * L / 6.28318);
+			c = min(c, sqrt(9.81 * max(depth, 0.4)));            // (shallow water slows it)
+			float group = 0.45 + 0.9 * vnoise(p0 * (0.004 + 0.0018 * fi) + dir * TIME * 0.02 + fi * 7.3);
+			float a = L * 0.022 * sw * group * (i < 3 ? 1.0 : 0.85);
+			w += wave(p, dir, L, a, c) * fade;
+			amp_sum += a * fade;
+		}
 		L *= 0.68;
 	}
 	// Normalise the crest height for colour and foam (≈ the old 0–1.1 range).

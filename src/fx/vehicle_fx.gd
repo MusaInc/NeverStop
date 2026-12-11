@@ -13,6 +13,7 @@ extends Node3D
 ## Works the same on the Mobile and Compatibility (web) renderers.
 
 const SHADER := preload("res://src/fx/particle.gdshader")
+const SHADER_ADD := preload("res://src/fx/particle_add.gdshader")
 const RIPPLE_SHADER := preload("res://src/fx/water_ripple.gdshader")
 
 class Pool:
@@ -226,7 +227,7 @@ func _ready() -> void:
 
 func _mat(additive: bool, alpha: float) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
-	m.shader = SHADER
+	m.shader = SHADER_ADD if additive else SHADER
 	m.set_shader_parameter("additive", additive)
 	m.set_shader_parameter("alpha", alpha)
 	m.render_priority = 1

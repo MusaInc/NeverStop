@@ -557,11 +557,16 @@ func _update_unit(u: PoliceUnit, dt: float, space: PhysicsDirectSpaceState3D, pp
 			combat["why"] = wh
 			_wreck(u)
 			return
-		if u.state != "roadblock" and u.state != "ambush_wait" and _watchdog(u, dt, pp):
+		Prof.begin("dir_watch")
+		var gone := u.state != "roadblock" and u.state != "ambush_wait" and _watchdog(u, dt, pp)
+		Prof.end("dir_watch")
+		if gone:
 			return
 		# Awareness: line of sight (or the helicopter) refreshes last-seen.
 		var d := c.global_position.distance_to(pp)
+		Prof.begin("dir_los")
 		var sees := d < 220.0 and (heli != null or _los(c.global_position, pp))
+		Prof.end("dir_los")
 		if sees:
 			u.last_seen = pp
 			u.seen_t = 0.0
@@ -581,14 +586,20 @@ func _update_unit(u: PoliceUnit, dt: float, space: PhysicsDirectSpaceState3D, pp
 		var period := 0.0 if u.tier == PoliceUnit.Tier.A else 0.2
 		if u.think_t <= 0.0:
 			u.think_t = period
+			Prof.begin("dir_think")
 			_think(u, d, sees)
+			Prof.end("dir_think")
+		Prof.begin("dir_drive")
 		u.driver.update(dt, space)
+		Prof.end("dir_drive")
 	else:
 		# Tier C (no car, never drawn): stepped at 20 Hz, a third of them each
 		# tick, with the time they're owed, so they cover the same road.
 		u.virt_dt += dt
 		if (u.get_instance_id() + _tick) % 3 == 0:
+			Prof.begin("dir_virtual")
 			_advance_virtual(u, u.virt_dt)
+			Prof.end("dir_virtual")
 			u.virt_dt = 0.0
 
 

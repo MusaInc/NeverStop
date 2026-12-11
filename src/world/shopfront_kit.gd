@@ -138,11 +138,19 @@ static func bays_for(buildings: Array, layout: CityLayout = null) -> Array:
 					out.append(["blade", xf, col, custom])
 				var r := rng.randf()
 				if r < 0.28:
-					out.append(["aboard", xf * Transform3D(Basis(), Vector3(rng.randf_range(1.0, BAY - 1.0), 0.0, rng.randf_range(1.1, 1.6))), col, custom])
+					out.append(["aboard", _on_pavement(layout, xf * Transform3D(Basis(), Vector3(rng.randf_range(1.0, BAY - 1.0), 0.0, rng.randf_range(1.1, 1.6)))), col, custom])
 				elif r < 0.42:
 					for px: float in [0.75, BAY - 0.75]:
-						out.append(["planter", xf * Transform3D(Basis(), Vector3(px, 0.0, 0.62)), col, custom])
+						out.append(["planter", _on_pavement(layout, xf * Transform3D(Basis(), Vector3(px, 0.0, 0.62))), col, custom])
 	return out
+
+
+## Pavement props stand on the pavement where they are, not at the lot's
+## height (VD-11: on a slope they floated up to 1.6 m or sank into it).
+static func _on_pavement(layout, xf: Transform3D) -> Transform3D:
+	if layout:
+		xf.origin.y = layout.ground_y(xf.origin.x, xf.origin.z)
+	return xf
 
 
 # ------------------------------------------------------------ instancing (main thread)
