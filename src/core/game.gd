@@ -12,6 +12,7 @@ extends Node3D
 ##   --shot=<png> --shot-at=<s,s,...>   timed screenshots then quit
 ##   --quit-after=<s>       quit after s seconds (benchmarks)
 ##   --time=<h> --weather=<w> --quality=0|1|2 --perf --touch --menu=<screen>
+##   --look=clean|crisp|cinematic   post look for this run (captures, not saved)
 ##   --save=<path>          scratch save file (never the player's)
 ##   --at=<x,z>             spawn on the lane nearest this point (captures)
 ##   --mode=chase|sky|tournament|lcs   game mode (LCS uses a separate online scene)
@@ -106,6 +107,8 @@ func _ready() -> void:
 		Settings.quality = int(args["quality"])
 	if args.has("perf"):
 		Settings.show_perf = true
+	if args.has("look"):
+		Settings.look = str(args["look"])
 	Settings.apply()
 	if args.has("seed"):
 		rng.seed = int(args["seed"])
@@ -446,8 +449,12 @@ func spawn_player(id: String) -> void:
 	# the first crash of the run never stalls on it.
 	CarVisual.dent_pinned.clear()
 	CarVisual.pin_dent_cache(String(player.spec["body"]))
-	for pk in CarCatalog.POLICE:
-		CarVisual.pin_dent_cache(String(CarCatalog.POLICE[pk]["body"]))
+	# (Police bodies only where there are police: in the tournament and the
+	# battles they were ~36 MB of dent data nobody used, and pushed the
+	# rivals' bodies past the cache's limit.)
+	if not (is_battle() or is_tournament()):
+		for pk in CarCatalog.POLICE:
+			CarVisual.pin_dent_cache(String(CarCatalog.POLICE[pk]["body"]))
 	if audio:
 		audio.set_player(player)
 	if kit:
@@ -470,6 +477,9 @@ func spawn_player(id: String) -> void:
 
 
 func start_run() -> void:
+	_ram_cd.clear()   # (keyed by instance id: it only ever grew)
+	if props:
+		props.paused = is_battle() or is_tournament()
 	get_tree().paused = false
 	Engine.time_scale = 1.0
 	if state == State.BUSTED or state == State.MENU or state == State.GARAGE:
@@ -937,13 +947,39 @@ func _on_tourney_finished(res: Dictionary) -> void:
 func select_car(id: String) -> void:
 	car_id = id
 	if state == State.MENU:
-		var xf := player.global_transform
-		var v := player.linear_velocity
-		spawn_player(id)
-		player.place(xf, v)
-		bot = AIDriver.new(player)
-		bot.skill = 0.88
-		bot.use_handbrake = false
+		if _garage_open:
+			# The showroom draws its own car; the attract car behind it is
+			# swapped once, on the way out (each click used to respawn it).
+			_car_pending = true
+			return
+		_respawn_attract(id)
+
+
+## The Garage covers the whole screen with its own 3D studio: while it's
+## open the city chase behind it neither simulates nor renders.
+var _garage_open := false
+var _car_pending := false
+func garage_open(on: bool) -> void:
+	if on == _garage_open:
+		return
+	_garage_open = on
+	if state == State.MENU:
+		get_tree().paused = on
+	get_viewport().disable_3d = on
+	if not on and _car_pending:
+		_car_pending = false
+		if state == State.MENU and player and player.spec.get("id", "") != car_id:
+			_respawn_attract(car_id)
+
+
+func _respawn_attract(id: String) -> void:
+	var xf := player.global_transform
+	var v := player.linear_velocity
+	spawn_player(id)
+	player.place(xf, v)
+	bot = AIDriver.new(player)
+	bot.skill = 0.88
+	bot.use_handbrake = false
 
 
 func ui_click() -> void:
@@ -1586,6 +1622,8 @@ func _process(_dt: float) -> void:
 		Input.parse_input_event(dr)
 	if OS.has_feature("web") and (OS.is_debug_build() or args.has("debug")):
 		_publish_web(_dt)
+	if args.has("memlog"):
+		_memlog()
 	if args.has("selftest"):
 		if _selftest_start == Vector3.INF and _time > 0.5:
 			_selftest_start = player.global_position
@@ -1617,6 +1655,39 @@ func _process(_dt: float) -> void:
 		_capture(t)
 
 
+## --memlog=N: memory and object counts every N seconds of wall time (soak
+## tests, mode-transition leaks). One line, grep "MEMLOG".
+var _memlog_next := 0.0
+func _memlog() -> void:
+	var now := Time.get_ticks_msec() / 1000.0
+	if now < _memlog_next:
+		return
+	_memlog_next = now + maxf(float(args.get("memlog", "10")), 0.5)
+	print("MEMLOG t %.0f s  game %.0f s  mode %s  static %.1f MB  video %.1f MB  tex %.1f MB  objects %d  nodes %d  resources %d  orphans %d" % [now, _time, mode,
+		Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0,
+		Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0, Performance.get_monitor(Performance.OBJECT_COUNT),
+		Performance.get_monitor(Performance.OBJECT_NODE_COUNT), Performance.get_monitor(Performance.OBJECT_RESOURCE_COUNT),
+		Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)])
+	if args.has("memdetail"):
+		# Where the vehicle memory sits: per-car working copies (deformed
+		# bodies), the shared per-model caches, kit rest data, texture bakes.
+		var cvs := get_tree().root.find_children("*", "CarVisual", true, false)
+		var deformed := 0
+		var own_v := 0
+		for cv: CarVisual in cvs:
+			if cv._deformed:
+				deformed += 1
+				for arr: Array in cv._arrays:
+					own_v += (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+		var cache_v := 0
+		for k in CarVisual._dent_cache:
+			for arr: Array in CarVisual._dent_cache[k]["arrays"]:
+				cache_v += (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size()
+		print("MEMDETAIL cars %d deformed %d own_verts %dk dent_cache %d bodies %dk verts  mesh_cache %d  kit_rest %d  tex_bakes %d  tex %d  mats %d" % [
+			cvs.size(), deformed, own_v / 1000, CarVisual._dent_cache.size(), cache_v / 1000, CarVisual._mesh_cache.size(),
+			KitDamage._rest.size(), VehicleTex._bakes.size(), VehicleTex._tex.size(), VehicleTex._mats.size()])
+
+
 ## CPU cost of the simulation (this machine): averages, 95th percentile and
 ## worst frame of script/physics time, with the pursuit size it handled.
 func _bench_report() -> void:
@@ -1626,8 +1697,17 @@ func _bench_report() -> void:
 		var v: Array = _bench.map(func(r): return r[col])
 		v.sort()
 		var avg: float = v.reduce(func(a, b): return a + b, 0.0) / v.size()
-		print("BENCH %s ms: avg %.2f  p95 %.2f  p99 %.2f  max %.2f" % [["frame (wall)", "scripts (profiled)"][col], avg,
-			v[int(v.size() * 0.95)], v[int(v.size() * 0.99)], v[-1]])
+		print("BENCH %s ms: avg %.2f  p50 %.2f  p95 %.2f  p99 %.2f  p99.9 %.2f  max %.2f" % [["frame (wall)", "scripts (profiled)"][col], avg,
+			v[v.size() / 2], v[int(v.size() * 0.95)], v[int(v.size() * 0.99)], v[mini(int(v.size() * 0.999), v.size() - 1)], v[-1]])
+		if col == 0:
+			# Frame pacing against the device budgets (on this CPU: a ceiling,
+			# not a phone number) and the 1 % / 0.1 % lows.
+			var n16 := v.filter(func(x): return x > 16.67).size()
+			var n33 := v.filter(func(x): return x > 33.33).size()
+			var lo1: Array = v.slice(int(v.size() * 0.99))
+			var lo01: Array = v.slice(int(v.size() * 0.999))
+			print("BENCH pacing: %.1f%% frames > 16.67 ms, %.2f%% > 33.33 ms, 1%% low %.1f fps, 0.1%% low %.1f fps" % [100.0 * n16 / v.size(), 100.0 * n33 / v.size(),
+				1000.0 / (lo1.reduce(func(a, b): return a + b, 0.0) / maxf(lo1.size(), 1)), 1000.0 / (lo01.reduce(func(a, b): return a + b, 0.0) / maxf(lo01.size(), 1))])
 	var walls: Array = _bench.map(func(r): return r[0])
 	walls.sort()
 	var med: float = walls[walls.size() / 2]

@@ -86,6 +86,7 @@ func _park(c: Dictionary) -> void:
 
 
 func _respawn(c: Dictionary, around: Vector3, anywhere := false) -> bool:
+	c.erase("look_v")   # (a fresh look at its new road on the next tick)
 	var heading := player.linear_velocity
 	heading.y = 0.0
 	for attempt in 16:
@@ -209,9 +210,24 @@ func _physics_process(dt: float) -> void:
 		return
 	var pp := player.global_position
 	_respawn_t -= dt
-	var police: Array = director.unit_markers() if director and director.active else []
+	# Police that are really on the road (a car): everything else in the
+	# director is a point on the road graph, kept out of sight, that the
+	# traffic used to brake and pull over for (150 of them, per civilian).
+	_obst.clear()
+	_sirens.clear()
+	if director and director.active:
+		for u in director.units:
+			if u.car and is_instance_valid(u.car):
+				var up := u.car.global_position
+				_obst.append(up)
+				if u.state != "wrecked" and u.state != "roadblock":
+					_sirens.append(up)
+	_obst.append(pp)
+	_tick += 1
 	_refill_t -= dt
+	var idx := -1
 	for c in cars:
+		idx += 1
 		if not c["active"]:
 			# Parked because no spot was free last time: try again now and then.
 			if _refill_t <= 0.0:
@@ -239,22 +255,31 @@ func _physics_process(dt: float) -> void:
 			if sunk or (c["t_wreck"] > 6.0 and car.global_position.distance_to(pp) > 120.0 and not _on_screen(car.global_position)):
 				_respawn(c, pp)
 			continue
-		# Distance to the nearest thing ahead in our lane.
 		var fwd := -car.global_basis.z
-		var gap := _gap_ahead(car, fwd, police)
-		var target: float = c["cruise"]
-		# (gap is bumper to bumper-ish: long vehicles keep their own length clear)
-		gap -= (float(car.spec["size"].z) - 4.5) * 0.5
-		if gap < 30.0:
-			target = minf(target, maxf(0.0, (gap - 7.0) * 0.8))
-		# Sirens behind: slow and pull over.
-		var pull := 0.0
-		for m in police:
-			var mp: Vector3 = m[0]
-			var rel := mp - car.global_position
-			if m[3] and rel.length() < 40.0 and rel.dot(fwd) < 0.0 and m[2] != "wrecked" and m[2] != "roadblock":
-				pull = 2.6
-				target = minf(target, 5.0)
+		# Reading the road (the gap ahead, sirens behind) at 15 Hz, staggered
+		# across the cars; driving and posing stay every tick. A 67 ms look is
+		# ~1 m at city speed against a 7 m stopping buffer.
+		if (_tick + idx) % 4 == 0 or not c.has("look_v"):
+			var cp := car.global_position
+			# Distance to the nearest thing ahead in our lane.
+			var gap := _gap_ahead(car, fwd)
+			var target: float = c["cruise"]
+			# (gap is bumper to bumper-ish: long vehicles keep their own length clear)
+			gap -= (float(car.spec["size"].z) - 4.5) * 0.5
+			if gap < 30.0:
+				target = minf(target, maxf(0.0, (gap - 7.0) * 0.8))
+			# Sirens behind: slow and pull over.
+			var pull := 0.0
+			for mp in _sirens:
+				var rel := mp - cp
+				if rel.dot(fwd) < 0.0 and rel.length_squared() < 1600.0:
+					pull = 2.6
+					target = minf(target, 5.0)
+					break
+			c["look_v"] = target
+			c["look_pull"] = pull
+		var target: float = c["look_v"]
+		var pull: float = c["look_pull"]
 		c["offset"] = move_toward(float(c["offset"]), pull, dt * 1.2)
 		var v: float = c["v"]
 		v = move_toward(v, target, dt * (2.5 if target > v else 7.0))
@@ -276,7 +301,12 @@ func _physics_process(dt: float) -> void:
 	Prof.end("civilians")
 
 
-func _gap_ahead(car: Car, fwd: Vector3, police: Array) -> float:
+var _obst := PackedVector3Array()     # police cars on the road + the player
+var _sirens := PackedVector3Array()   # police cars with sirens going
+var _tick := 0
+
+
+func _gap_ahead(car: Car, fwd: Vector3) -> float:
 	var best := 999.0
 	var p := car.global_position
 	for o in cars:
@@ -285,10 +315,14 @@ func _gap_ahead(car: Car, fwd: Vector3, police: Array) -> float:
 		var oc: Car = o["car"]
 		if oc == car:
 			continue
-		best = minf(best, _ahead(p, fwd, oc.global_position) - (float(oc.spec["size"].z) - 4.5) * 0.5)
-	best = minf(best, _ahead(p, fwd, player.global_position))
-	for m in police:
-		best = minf(best, _ahead(p, fwd, m[0]))
+		var q := oc.global_position
+		if absf(q.x - p.x) > 42.0 or absf(q.z - p.z) > 42.0:
+			continue   # (cheap reject: _ahead only looks 40 m)
+		best = minf(best, _ahead(p, fwd, q) - (float(oc.spec["size"].z) - 4.5) * 0.5)
+	for q in _obst:
+		if absf(q.x - p.x) > 42.0 or absf(q.z - p.z) > 42.0:
+			continue
+		best = minf(best, _ahead(p, fwd, q))
 	return best
 
 

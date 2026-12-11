@@ -25,6 +25,7 @@ var _garage_cta: HBoxContainer
 var _garage_tab := "performance"
 var _garage_dir := 0   # which way the car list just moved (the showroom slides)
 var _cash_labels: Array = []
+var _cash_shown := -1
 var _back_to := "title"
 var _toast: Label
 var _toast_t := 0.0
@@ -150,9 +151,14 @@ func _process(dt: float) -> void:
 				r[0].set("text", txt)
 		if not _final_landed and _count_t > 1.85:
 			_land_final()
-	for l in _cash_labels:
-		if is_instance_valid(l):
-			(l as Label).text = "$" + UiStyle.thousands(SaveData.cash())
+	# Only when the balance changes (and drop labels of rebuilt screens:
+	# the list used to grow with every screen built).
+	var cash := SaveData.cash()
+	if cash != _cash_shown:
+		_cash_shown = cash
+		_cash_labels = _cash_labels.filter(func(l): return is_instance_valid(l))
+		for l in _cash_labels:
+			(l as Label).text = "$" + UiStyle.thousands(cash)
 
 
 func show_screen(name: String) -> void:
@@ -161,6 +167,8 @@ func show_screen(name: String) -> void:
 	if _garage and name != "garage":
 		_garage.queue_free()
 		_garage = null
+	if game and game.has_method("garage_open"):
+		game.garage_open(name == "garage")
 	current = name
 	if name == "":
 		return
@@ -249,7 +257,8 @@ func _margin(c: Control, l: int, t: int, r: int, b: int) -> MarginContainer:
 
 
 func _cash_label(size := 22) -> Label:
-	var l := _label("$0", size, UiStyle.WHITE, "black")
+	var l := _label("$" + UiStyle.thousands(SaveData.cash()), size, UiStyle.WHITE, "black")
+	_cash_labels = _cash_labels.filter(func(x): return is_instance_valid(x))
 	_cash_labels.append(l)
 	return l
 

@@ -120,6 +120,7 @@ var _last_pos := Vector3.INF
 var _vel := Vector3.ZERO     # the viewer's smoothed velocity (m/s), for prefetching
 
 var building_mat: ShaderMaterial
+var fronts_mat: ShaderMaterial   # street-front stand-ins (building_fronts.gdshader)
 var ground_mat: ShaderMaterial
 var water_mat: ShaderMaterial
 const SEABED := "res://assets/world/seabed.png"
@@ -806,6 +807,7 @@ func _materials() -> void:
 	building_mat.set_shader_parameter("brick_tex", load("res://assets/textures/pbr/codex_brick.png"))
 	building_mat.set_shader_parameter("metal_tex", load("res://assets/textures/pbr/metal_plate_02.png"))
 	building_mat.set_shader_parameter("struct_tex", load("res://assets/textures/pbr/codex_concrete.png"))
+	fronts_mat = fronts_material(building_mat)
 	water_mat = ShaderMaterial.new()
 	water_mat.shader = load("res://src/world/shaders/water.gdshader")
 	# The baked seabed (tools/bake_seabed.gd) is City Empire's three-island
@@ -2589,6 +2591,7 @@ func generate_sector_arrays(key: Vector2i) -> Dictionary:
 	gm.add_ground(layout, rect)
 	return {
 		"detail": null if detail.is_empty() else detail.arrays(),
+		"fronts": detail.fronts_arrays(),
 		"features": null if feats.is_empty() else feats.arrays(),
 		"col_human": col_human,
 		"ground": null if gm.is_empty() else gm.arrays(),
@@ -2779,6 +2782,16 @@ func _stage_step(st: Dictionary) -> bool:
 				mi.visibility_range_end = detail_range
 				mi.visibility_range_end_margin = 35.0
 				root.add_child(mi)
+				var fr := _mesh_from(res.get("fronts"))
+				if fr:
+					var fmi := MeshInstance3D.new()
+					fmi.name = "Fronts"
+					fmi.mesh = fr
+					fmi.material_override = fronts_mat
+					fmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					fmi.visibility_range_end = detail_range
+					fmi.visibility_range_end_margin = 35.0
+					root.add_child(fmi)
 				if low:
 					mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 					var sh := MeshInstance3D.new()
@@ -2921,6 +2934,17 @@ func build_all_near(pos: Vector3, radius: float) -> void:
 		_mutex.unlock()
 		if not res.is_empty() and not _loaded.has(key):
 			_instantiate(key, res)
+
+
+## The fronts variant of a building material, with the same parameters.
+static func fronts_material(from: ShaderMaterial) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = load("res://src/world/shaders/building_fronts.gdshader")
+	for u in from.shader.get_shader_uniform_list():
+		var v: Variant = from.get_shader_parameter(u["name"])
+		if v != null:
+			m.set_shader_parameter(u["name"], v)
+	return m
 
 
 func _mesh_from(arrays) -> ArrayMesh:

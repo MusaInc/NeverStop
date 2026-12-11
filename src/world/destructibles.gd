@@ -60,7 +60,13 @@ func count() -> int:
 	return n
 
 
+## Set while the cars are up in a sky mode (nothing on the street to hit).
+var paused := false
+
+
 func _physics_process(dt: float) -> void:
+	if paused:
+		return
 	Prof.begin("props")
 	for o in cars:
 		if not is_instance_valid(o):

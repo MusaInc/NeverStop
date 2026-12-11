@@ -88,7 +88,7 @@ func world_to_map(p: Vector3) -> Vector2:
 
 
 func _process(dt: float) -> void:
-	if player == null:
+	if player == null or not is_visible_in_tree():
 		return
 	if camera:
 		# Follows the camera (what the player sees), smoothed a touch more.

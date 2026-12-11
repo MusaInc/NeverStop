@@ -203,6 +203,11 @@ func _stream(name: String) -> AudioStream:
 
 
 func _loop(name: String) -> AudioStream:
+	# Cached: the police engines ask every frame, and a fresh copy each time
+	# both churned memory and (stream != want) restarted their playback.
+	var key := name + "#loop"
+	if _streams.has(key):
+		return _streams[key]
 	var s := _stream(name)
 	if s is AudioStreamWAV:
 		var w := (s as AudioStreamWAV).duplicate() as AudioStreamWAV

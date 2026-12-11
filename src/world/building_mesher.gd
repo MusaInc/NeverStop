@@ -79,6 +79,18 @@ func is_empty() -> bool:
 	return verts.is_empty()
 
 
+## Closed street-front stand-ins (_street_front_proxy) go into their own
+## mesh, drawn with building_fronts.gdshader: they vanish within 62 m (the
+## real room streams in there) by discard, and keeping that discard out of
+## the main facade shader keeps hidden-surface removal on for every other
+## building pixel (Apple TBDR GPUs turn it off for a shader that discards).
+var fronts: BuildingMesher
+
+
+func fronts_arrays() -> Variant:
+	return null if fronts == null or fronts.is_empty() else fronts.arrays()
+
+
 func arrays() -> Array:
 	var a := []
 	a.resize(Mesh.ARRAY_MAX)
@@ -602,7 +614,11 @@ func _street_front_proxy(t: Array, opening: Dictionary, col: Color, seed: float)
 	var hi := float(opening["oy1"]) - 0.045
 	var u := right - left
 	var h := hi - lo
-	quad(_fpt(face, left, -0.035, hi), _fpt(face, right, -0.035, hi),
+	if fronts == null:
+		fronts = BuildingMesher.new()
+	fronts.xf = xf
+	fronts._xf_on = _xf_on
+	fronts.quad(_fpt(face, left, -0.035, hi), _fpt(face, right, -0.035, hi),
 		_fpt(face, right, -0.035, lo), _fpt(face, left, -0.035, lo), face[2],
 		Vector2(0.0, h), Vector2(u, h), Vector2(u, 0.0), Vector2.ZERO, col, KIND_GLASS, 30.5, seed)
 

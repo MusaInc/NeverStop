@@ -114,9 +114,11 @@ func apply() -> void:
 			vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR
 		else:
 			vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
-		# The Crisp pass reads the depth buffer, which MSAA leaves empty on
-		# the Mobile renderer: it brings its own edge smoothing instead.
-		var stylised := look != "clean" and RenderingServer.get_current_rendering_method() != "gl_compatibility"
+		# The Crisp / comic passes read the depth buffer, which MSAA leaves
+		# empty on the Mobile renderer: they bring their own edge smoothing
+		# instead. Clean (no pass) and Cinematic (screen texture only, see
+		# look_cinematic.gdshader) keep hardware MSAA.
+		var stylised := look not in ["clean", "cinematic"] and RenderingServer.get_current_rendering_method() != "gl_compatibility"
 		vp.msaa_3d = Viewport.MSAA_DISABLED if stylised else p["msaa"]
 		vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if stylised and p["msaa"] != Viewport.MSAA_DISABLED else Viewport.SCREEN_SPACE_AA_DISABLED
 		# Sharper anisotropic filtering of textures seen at grazing angles (roads).

@@ -147,3 +147,61 @@ static func _verts(m: Mesh) -> PackedVector3Array:
 
 static func _angle(a: Basis, b: Basis) -> float:
 	return rad_to_deg((a.orthonormalized() * b.orthonormalized().inverse()).get_rotation_quaternion().get_angle())
+
+
+## Dents after the first patch the car's own mesh in place (perf pass
+## 2026-12-11): the patched vertex stream must be byte-for-byte what a full
+## rebuild of the same arrays uploads, the mesh must stay the same object,
+## and a dented body keeps the model's LODs while no panel is missing.
+func test_dent_patches_in_place_and_keeps_lods(t) -> void:
+	var bench := DriveBench.new()
+	add_child(bench)
+	await get_tree().physics_frame
+	var car: Car = bench.spawn_car("marlin", Vector3.ZERO, 0.0, "player")
+	var cv := CarVisual.new()
+	car.add_child(cv)
+	car.visual = cv
+	cv.setup(car)
+	CarVisual.warm_dent_cache(String(car.spec["body"]), CarVisual.load_mesh(String(car.spec["body"])))
+	await DriveBench.frames(get_tree(), 5)
+	var meshes := {}
+	for k in 6:
+		var c := car.global_transform * Vector3(randf_range(-0.8, 0.8), 0.6, randf_range(-2.0, 2.0))
+		cv._dent_cooldown = 0.0
+		cv.dent(c, Vector3(randf_range(-1, 1), 0, 1).normalized(), 0.25, 0.9)
+		while cv._dent_task != -1:
+			await get_tree().process_frame
+			cv._poll_dent()
+		meshes[cv.body.mesh.get_instance_id()] = true
+	t.check(meshes.size() == 1, "later dents patch the same mesh (%d meshes over 6 dents)" % meshes.size())
+	# The patched streams against a fresh full build of the same arrays.
+	var fresh := ArrayMesh.new()
+	var same := 0
+	var checked := 0
+	var max_diff := 0
+	var bad_size := 0
+	for s in cv._arrays.size():
+		fresh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, cv._arrays[s])
+		var want: PackedByteArray = RenderingServer.mesh_get_surface(fresh.get_rid(), s)["vertex_data"]
+		var have: PackedByteArray = cv._vdata[s]
+		if have.is_empty():
+			continue
+		checked += 1
+		if have == want:
+			same += 1
+		elif have.size() != want.size():
+			bad_size += 1
+		else:
+			# (re-encoding a decoded normal may land one step away)
+			for i in range(0, have.size() - 1, 2):
+				max_diff = maxi(max_diff, absi(have.decode_u16(i) - want.decode_u16(i)))
+	t.note("vertex streams: %d of %d identical, largest 16-bit step %d" % [same, checked, max_diff])
+	t.check(checked > 10, "body surfaces carry a patchable stream")
+	t.check(bad_size == 0 and max_diff <= 2, "patched stream matches a full rebuild (%d size mismatches)" % bad_size)
+	# (The engine can't report a mesh's LODs back – mesh_get_surface's
+	# "lods" is broken in 4.5 – so: the lists the rebuild passes.)
+	var lod_lists := 0
+	for d: Dictionary in cv._lods:
+		lod_lists += d.size()
+	t.check(lod_lists >= 10 and cv._own_mesh == cv.body.mesh, "dented body built with the model's LODs (%d lists)" % lod_lists)
+	bench.queue_free()

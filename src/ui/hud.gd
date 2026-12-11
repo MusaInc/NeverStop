@@ -268,9 +268,23 @@ func _warning(t: String) -> void:
 	_warn_t = 2.6
 
 
+var _safe_vp := Vector2.ZERO
+var _safe_age := 0
+
+
 func _process(dt: float) -> void:
-	_safe = _safe_rect()
-	if minimap:
+	# Hidden (menus, garage, results): timers still run, but the marker
+	# list and the pressure scan aren't built for nobody.
+	var shown := is_visible_in_tree()
+	# The safe area only changes with the window (rotation, Split View): ask
+	# the OS when the size changes, and twice a second as a backstop.
+	var vps := get_viewport_rect().size
+	_safe_age += 1
+	if vps != _safe_vp or _safe_age > 30:
+		_safe_vp = vps
+		_safe_age = 0
+		_safe = _safe_rect()
+	if minimap and shown:
 		minimap.position = Vector2(_safe.end.x - minimap.size.x - 6.0, _safe.position.y + 6.0)
 		if director:
 			var ms: Array = []
@@ -325,11 +339,12 @@ func _process(dt: float) -> void:
 			_beat_best_t = maxf(0.0001, _beat_best_t - dt) if _beat_best_t > 0.0001 else 0.0001
 	# Pursuit pressure: heat, units near, the bust meter.
 	var want := 0.0
-	if director and director.active and player:
+	if shown and director and director.active and player:
 		want = clampf((director.heat - 2) / 6.0, 0.0, 0.45) + director.bust * 0.8
 		var near := 0
-		for m in director.unit_markers():
-			if m[3] and player.global_position.distance_to(m[0]) < 35.0 and m[2] != "wrecked":
+		var ppos := player.global_position
+		for u in director.units:
+			if u.car and u.state != "wrecked" and is_instance_valid(u.car) and ppos.distance_squared_to(u.car.global_position) < 1225.0:
 				near += 1
 		want += minf(near, 3) * 0.12
 	_intensity = lerpf(_intensity, clampf(want, 0.0, 1.0), 1.0 - exp(-2.5 * dt))
@@ -421,7 +436,11 @@ func _draw() -> void:
 		var w2 := UiStyle.text_width(_radio, 13, "semibold")
 		var tw := UiStyle.text_width("DISPATCH", 10, "caps")
 		var rx := vp.x * 0.5 - (w2 + tw + 14.0) * 0.5
-		var ry2 := s.end.y - 156.0
+		# Stacked above the repair line, which sits clear of the speedometer
+		# (both used to crowd its arc over the car); a dark plate so it reads
+		# over a bright car or road.
+		var ry2 := s.end.y - 58.0 - 52.0 - 34.0 - 26.0
+		UiStyle.slant(self, Rect2(rx - 16, ry2 - 15, w2 + tw + 36.0, 21), Color(0, 0, 0, 0.42 * a2), 0.3)
 		UiStyle.slant(self, Rect2(rx - 8, ry2 - 12, 4, 15), Color(UiStyle.BLUE, a2), 0.3)
 		UiStyle.text(self, Vector2(rx, ry2), "DISPATCH", 10, Color(UiStyle.BLUE.lightened(0.35), 0.95 * a2), "caps")
 		UiStyle.text(self, Vector2(rx + tw + 14.0, ry2), _radio, 13, Color(0.84, 0.88, 0.95, 0.85 * a2), "semibold")
@@ -727,8 +746,9 @@ func _draw_speed(s: Rect2, vp: Vector2) -> void:
 			var dist := player.global_position.distance_to(rp)
 			var rt := "REPAIR  %d M" % int(dist)
 			var rw := UiStyle.text_width(rt, 12, "caps")
-			var ry := gc.y - 72
+			var ry := gc.y - gr - 34.0   # clear of the arc's halo (gr + 14)
 			var a := 0.65 + 0.35 * sin(Time.get_ticks_msec() * 0.006) if player.health < 0.5 else 0.9
+			UiStyle.slant(self, Rect2(cx - rw * 0.5 - 20, ry - 14, rw + 46, 19), Color(0, 0, 0, 0.38), 0.3)
 			UiStyle.text(self, Vector2(cx - rw * 0.5 + 10, ry), rt, 12, Color(UiStyle.GREEN, a), "caps")
 			# Arrow toward it, relative to where the camera looks.
 			if minimap and minimap.camera:

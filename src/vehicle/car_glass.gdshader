@@ -46,7 +46,7 @@ void fragment() {
 	if (sealed) {
 		vec3 bmin, bmax;
 		cabin_box(body_min, body_max, bmin, bmax);
-		vec3 cam_l = (inverse(MODEL_MATRIX) * vec4(INV_VIEW_MATRIX[3].xyz, 1.0)).xyz;
+		vec3 cam_l = v_cam_l;
 		vec3 dl = normalize(v_p - cam_l);
 		vec3 dw = normalize((INV_VIEW_MATRIX * vec4(-VIEW, 0.0)).xyz);
 		float through;

@@ -2724,6 +2724,34 @@ func _build_detail(key: String) -> void:
 		for bx in BuildingMesher.collision_boxes(b):
 			CityWorld._add_box(body, bx)
 	_mesh(near, "Detail_" + key, 0.0, 0.0)
+	var fa: Variant = near.fronts_arrays()
+	if fa != null:
+		var fam := ArrayMesh.new()
+		fam.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, fa)
+		var fmi := MeshInstance3D.new()
+		fmi.name = "Fronts_" + key
+		fmi.mesh = fam
+		var fm: Variant = world_ref.get("fronts_mat") if world_ref else null
+		fmi.material_override = fm if fm is Material else _bmat()
+		fmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_target.add_child(fmi)
+	# Clad sheds: their ribbed bays (SkyportDistrict.build_clad) stop at
+	# CLAD_RANGE and the district skyline only starts at DETAIL_RANGE, so
+	# between the two the walls were simply missing (hollow roofs on posts).
+	# Each shed gets its flat shell for that band, ranged from its own centre
+	# like its bays (the hangar doors stay open up close).
+	var bi := 0
+	for b: Dictionary in _groups().get(key, []):
+		bi += 1
+		if not b.has("clad"):
+			continue
+		var shell := BuildingMesher.new()
+		shell.add_building(b, false)
+		_mesh_into(shell, "CladShell_%s_%d" % [key, bi], near_root, SkyportDistrict.CLAD_RANGE, DETAIL_RANGE + 120.0)
+		var sh := near_root.get_node_or_null("CladShell_%s_%d" % [key, bi]) as GeometryInstance3D
+		if sh:
+			sh.visibility_range_begin_margin = 20.0
+			sh.visibility_range_end_margin = 20.0
 	var detail := near_root.get_node_or_null("Detail_" + key) as GeometryInstance3D
 	var skyline := get_node_or_null("Skyline_" + key) as GeometryInstance3D
 	if detail and skyline:

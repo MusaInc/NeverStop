@@ -29,6 +29,7 @@ var road_speed := 30.0
 # Brain.
 var think_t := 0.0
 var route_t := 0.0
+var virt_dt := 0.0     # time owed to a Tier C unit between its staggered steps
 var skill := 0.85
 var aggression := 0.5
 var flank := 0.0              # lateral offset preference when following

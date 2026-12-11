@@ -6,10 +6,14 @@ uniform vec4 crack = vec4(0.0);
 uniform vec3 half_size = vec3(0.9, 0.75, 2.3);
 varying vec3 v_p;
 varying vec3 v_n;
+// Camera in the model's space, for the sealed-cabin trace (per vertex: the
+// matrix inverse used to run for every fragment of every pane).
+varying vec3 v_cam_l;
 
 void vertex() {
 	v_p = VERTEX;
 	v_n = NORMAL;
+	v_cam_l = (inverse(MODEL_MATRIX) * vec4(INV_VIEW_MATRIX[3].xyz, 1.0)).xyz;
 }
 
 vec2 hash2(vec2 p) {
@@ -53,7 +57,9 @@ float glass_crack() {
 		}
 		// Multi-scale spiderweb impact fracture: tight frosted core, concentric
 		// Voronoi rings and sharp radial fracture rays.
-		vec2 hit = side_pane ? vec2(0.0, 0.95) : vec2(0.22, 0.92);
+		// (Tuned on a 1.5 m-tall body: scale the height with this one, or on
+		// vans, trucks and buses the crack landed below the windscreen.)
+		vec2 hit = (side_pane ? vec2(0.0, 0.95) : vec2(0.22, 0.92)) * vec2(1.0, half_size.y / 0.75);
 		float dist = length(cuv - hit);
 		float reach = 0.25 + which * 1.65;
 		float near_hit = 1.0 - smoothstep(reach * 0.35, reach + 0.02, dist);

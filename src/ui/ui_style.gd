@@ -338,7 +338,11 @@ static func glass(_radius := 18, alpha := 0.62) -> StyleBoxFlat:
 # --- draw helpers (immediate-mode HUD / custom controls) -----------------------
 ## A forward-leaning parallelogram (the house shape).
 static func slant(ci: CanvasItem, r: Rect2, col: Color, lean := SLANT) -> void:
-	var d := r.size.y * lean
+	if r.size.x < 0.5 or r.size.y <= 0.0:
+		return
+	# Narrower than its own lean (a nearly empty bar segment), the sides would
+	# cross and the polygon fail to triangulate: clamp the lean.
+	var d := minf(r.size.y * lean, r.size.x * 0.98)
 	ci.draw_colored_polygon(PackedVector2Array([
 		Vector2(r.position.x + d, r.position.y), Vector2(r.end.x, r.position.y),
 		Vector2(r.end.x - d, r.end.y), Vector2(r.position.x, r.end.y)]), col)

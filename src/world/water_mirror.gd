@@ -201,9 +201,29 @@ func _water_in_view(c: Camera3D) -> bool:
 				continue
 			var hp := cp + d * hit_t
 			if not water_fn.is_valid() or bool(water_fn.call(hp)):
+				# Is that water actually in sight? Down a street canyon the
+				# ray meets the sea plane far out behind the towers: without
+				# this, the whole second scene pass ran for a reflection
+				# nobody could see.
+				if _occluded(cp, hp):
+					continue
 				_seen = true
 				return true
 	return false
 
 
 var _seen := false
+var _ray := PhysicsRayQueryParameters3D.new()
+
+
+## Ground, buildings or a deck between the camera and a point on the water
+## (one physics ray; the answer is held for 6 frames).
+func _occluded(from: Vector3, to: Vector3) -> bool:
+	var w := get_viewport().find_world_3d()
+	if w == null:
+		return false
+	_ray.from = from
+	_ray.to = to + Vector3.UP * 2.5   # (just above the surface: a quay edge doesn't count)
+	_ray.collision_mask = 1 | 2 | 8   # world, buildings, street decks
+	_ray.hit_back_faces = false
+	return not w.direct_space_state.intersect_ray(_ray).is_empty()

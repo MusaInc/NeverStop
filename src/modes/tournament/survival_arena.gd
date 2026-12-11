@@ -287,7 +287,10 @@ func _build_spin(final_round: bool) -> void:
 	for s in SECTORS:
 		var a0 := TAU * s / SECTORS
 		var a1 := TAU * (s + 1) / SECTORS
-		var mesh := _sector_mesh(INNER_R - 0.05, SPIN_R, a0, a1, 1.6)
+		# (The deck tucks 3 cm under the inner disc's edge: overlapping at the
+		# same height the two tops z-fought in a ring. Collision still
+		# overlaps flat, so there's no seam to catch a wheel.)
+		var mesh := _sector_mesh(INNER_R - 0.05, SPIN_R, a0, a1, 1.6, INNER_R)
 		var col: Color = [TourneyKit.PINK, TourneyKit.CYAN][s % 2]
 		var m := TourneyKit.deck_mat(col, TourneyKit.CREAM, TourneyKit.LEMON, Vector2(SPIN_R, SPIN_R), 3, 3.0, SPIN_R)
 		var mi := MeshInstance3D.new()
@@ -312,10 +315,17 @@ func _build_spin(final_round: bool) -> void:
 		lip.position.y = 0.75
 		lip.material_override = TourneyKit.gloss(TourneyKit.CREAM, 0.3)
 		mi.add_child(lip)
+		# The glow band under the rim, per sector so it falls with it (one
+		# ring round the whole disc hung in the air once sectors had gone).
+		var band := MeshInstance3D.new()
+		band.mesh = _sector_mesh(SPIN_R + 0.1, SPIN_R + 0.7, a0, a1, 0.3)
+		band.position.y = -0.65
+		band.material_override = TourneyKit.glow(TourneyKit.LEMON, 2.4)
+		band.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.add_child(band)
 		var kerbs := _kerb(body, SPIN_R - 0.35, 0.0, 5, a0, a1)
 		_sectors.append({"shape": cs, "mesh": mi, "mat": m, "at": at, "state": 0, "a0": a0, "a1": a1, "kerbs": kerbs})
 	TourneyKit.cyl(self, INNER_R * 0.8, 4.0, 14.0, Transform3D(Basis(), Vector3(0.0, -8.6, 0.0)), TourneyKit.gloss(TourneyKit.NAVY, 0.6), 24)
-	TourneyKit.ring(self, SPIN_R + 0.4, 0.3, Transform3D(Basis(), Vector3(0.0, -0.8, 0.0)), TourneyKit.glow(TourneyKit.LEMON, 2.4))
 	# Pillar and bars.
 	TourneyKit.cyl(self, 2.4, 2.8, 3.4, Transform3D(Basis(), Vector3(0.0, 1.7, 0.0)), TourneyKit.gloss(TourneyKit.LEMON, 0.3), 20)
 	var pc := CollisionShape3D.new()
@@ -342,18 +352,39 @@ func _make_bar(nm: String, reach: float, col: Color) -> AnimatableBody3D:
 	return b
 
 
-func _sector_mesh(r0: float, r1: float, a0: float, a1: float, h: float) -> ArrayMesh:
+## A ring sector: top, outer and inner walls, underside, both ends (each
+## wound to face out). `tuck` > r0: the top from r0 to tuck sits 3 cm lower,
+## under whatever covers that band.
+func _sector_mesh(r0: float, r1: float, a0: float, a1: float, h: float, tuck := -1.0) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var n := 10
+	var rt := tuck if tuck > r0 and tuck < r1 else r0
+	var low := Vector3.DOWN * 0.03
 	for k in n:
 		var aa := lerpf(a0, a1, float(k) / n)
 		var ab := lerpf(a0, a1, float(k + 1) / n)
-		var p := [Vector3(cos(aa) * r0, 0, sin(aa) * r0), Vector3(cos(aa) * r1, 0, sin(aa) * r1),
-			Vector3(cos(ab) * r1, 0, sin(ab) * r1), Vector3(cos(ab) * r0, 0, sin(ab) * r0)]
+		var p := [Vector3(cos(aa) * rt, 0, sin(aa) * rt), Vector3(cos(aa) * r1, 0, sin(aa) * r1),
+			Vector3(cos(ab) * r1, 0, sin(ab) * r1), Vector3(cos(ab) * rt, 0, sin(ab) * rt)]
 		# Top.
 		st.set_normal(Vector3.UP)
 		for v in [p[0], p[2], p[1], p[0], p[3], p[2]]:
+			st.add_vertex(v)
+		var qa := Vector3(cos(aa) * r0, 0, sin(aa) * r0)
+		var qb := Vector3(cos(ab) * r0, 0, sin(ab) * r0)
+		if rt > r0:
+			# The tucked strip, and the 3 cm step up to the main top.
+			for v in [qa + low, p[3] + low, p[0] + low, qa + low, qb + low, p[3] + low]:
+				st.add_vertex(v)
+			var inw := -Vector3(cos((aa + ab) * 0.5), 0, sin((aa + ab) * 0.5))
+			st.set_normal(inw)
+			for v in [p[0], p[3] + low, p[3], p[0], p[0] + low, p[3] + low]:
+				st.add_vertex(v)
+		# Inner wall (seen as a sector drops away).
+		var iw := -Vector3(cos((aa + ab) * 0.5), 0, sin((aa + ab) * 0.5))
+		st.set_normal(iw)
+		var top_in := low if rt > r0 else Vector3.ZERO
+		for v in [qa + top_in, qb + Vector3.DOWN * h, qb + top_in, qa + top_in, qa + Vector3.DOWN * h, qb + Vector3.DOWN * h]:
 			st.add_vertex(v)
 		# Outer wall.
 		var o := Vector3(cos((aa + ab) * 0.5), 0, sin((aa + ab) * 0.5))
@@ -372,7 +403,10 @@ func _sector_mesh(r0: float, r1: float, a0: float, a1: float, h: float) -> Array
 		var q0 := Vector3(cos(aa) * r0, 0, sin(aa) * r0)
 		var q1 := Vector3(cos(aa) * r1, 0, sin(aa) * r1)
 		var d2 := Vector3.DOWN * h
-		for v in [q0, q1, q1 + d2, q0, q1 + d2, q0 + d2]:
+		# Mirror the winding at the far end, or that wall faced inward and
+		# was culled (a see-through end on every falling sector).
+		var tri: Array = [q0, q1, q1 + d2, q0, q1 + d2, q0 + d2] if aa == a0 else [q0, q1 + d2, q1, q0, q0 + d2, q1 + d2]
+		for v in tri:
 			st.add_vertex(v)
 	return st.commit()
 

@@ -234,12 +234,16 @@ func _physics_process(dt: float) -> void:
 		Prof.end("director")
 		return
 	time += dt
+	_tick += 1
 	var h := heat_for_time(time + heat_bonus)
 	if h != heat:
 		heat = h
 		heat_changed.emit(heat)
 		radio.emit(_heat_radio(heat))
-	_refresh_player_lane()
+	# The player's lane (a road-graph search): 20 Hz is plenty for what reads
+	# it (flow-field seeds, intercept and ambush planning).
+	if _tick % 3 == 0 or _player_lane < 0:
+		_refresh_player_lane()
 	_field_t -= dt
 	if _field_t <= 0.0:
 		_field_t = 0.5
@@ -277,15 +281,21 @@ func _physics_process(dt: float) -> void:
 		_update_unit(u, dt, space, pp)
 	_check_pits()
 	Prof.end("dir_units")
-	Prof.begin("dir_tiers")
-	_tiers(pp, dt)
-	Prof.end("dir_tiers")
+	# Promotion/demotion at 20 Hz (it sorts every virtual unit by distance).
+	_tiers_dt += dt
+	if _tick % 3 == 1:
+		Prof.begin("dir_tiers")
+		_tiers(pp, _tiers_dt)
+		_tiers_dt = 0.0
+		Prof.end("dir_tiers")
 	Prof.begin("dir_rest")
 	_roadblocks_update(dt)
 	_gate_guard_update()
 	_heli_update()
 	_bust_update(dt, pp)
-	_cleanup(pp)
+	# Wreck clean-up (ray casts, a sort, the unit list rebuilt): 4 Hz.
+	if _tick % 15 == 2:
+		_cleanup(pp)
 	Prof.end("dir_rest")
 	stats["max_units"] = maxi(stats["max_units"], alive_count())
 	_sample_pressure(dt, pp)
@@ -574,7 +584,12 @@ func _update_unit(u: PoliceUnit, dt: float, space: PhysicsDirectSpaceState3D, pp
 			_think(u, d, sees)
 		u.driver.update(dt, space)
 	else:
-		_advance_virtual(u, dt)
+		# Tier C (no car, never drawn): stepped at 20 Hz, a third of them each
+		# tick, with the time they're owed, so they cover the same road.
+		u.virt_dt += dt
+		if (u.get_instance_id() + _tick) % 3 == 0:
+			_advance_virtual(u, u.virt_dt)
+			u.virt_dt = 0.0
 
 
 ## Catches units the physics or the AI got wrong: a car shoved inside a
@@ -896,6 +911,8 @@ var _box_t := 0.0
 ## four take slots round them – behind, ahead, either side – and stop there.
 var _boxing := false
 var _physical: Array[Car] = []   # this frame's live police cars (spacing)
+var _tick := 0
+var _tiers_dt := 0.0
 var _slow_t := 0.0
 
 
@@ -964,10 +981,12 @@ func _box(u: PoliceUnit) -> void:
 
 func _route(u: PoliceUnit, f: RoadNet.Field) -> void:
 	var c := u.car
-	u.route_t -= 0.2
-	if u.route_t > 0.0 and u.driver.remaining() > 12 and u.driver.off_route() < 12.0:
+	# route_t = when this unit may re-plan (director clock). It used to count
+	# down 0.2 a call, assuming a 0.2 s think period, but Tier A thinks every
+	# tick: those units re-pathed ~12x more often than meant.
+	if time < u.route_t and u.driver.remaining() > 12 and u.driver.off_route() < 12.0:
 		return
-	u.route_t = 1.0
+	u.route_t = time + 1.0
 	var near := net.nearest(c.global_position, -c.global_basis.z, 30.0)
 	if near.is_empty():
 		u.driver.direct_target = player.global_position
@@ -1248,6 +1267,7 @@ func _demote(u: PoliceUnit) -> void:
 		u.pos = u.car.global_position
 	_return_car(u)
 	u.tier = PoliceUnit.Tier.C
+	u.virt_dt = 0.0
 
 
 func _take_car(kind: String) -> Car:

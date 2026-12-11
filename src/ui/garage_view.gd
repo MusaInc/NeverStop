@@ -67,7 +67,13 @@ func _ready() -> void:
 	vp = SubViewport.new()
 	vp.own_world_3d = true
 	vp.transparent_bg = false
-	vp.msaa_3d = Viewport.MSAA_4X
+	# The device's quality preset, like the game's own view (it used to be
+	# 4x MSAA at full native resolution even on Low).
+	var pre: Dictionary = Settings.preset()
+	vp.msaa_3d = pre["msaa"]
+	vp.scaling_3d_scale = Settings.render_scale_cap()
+	if RenderingServer.get_current_rendering_driver_name() == "metal" and vp.scaling_3d_scale < 0.99:
+		vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_METALFX_SPATIAL
 	add_child(vp)
 	stage = Node3D.new()
 	vp.add_child(stage)
@@ -263,7 +269,15 @@ void fragment() {
 """
 ## A tiny equirectangular "studio": black, two long overhead softboxes, a
 ## warm wall strip, a red one behind. Only used for reflections.
+static var _pano: Texture2D
 static func _studio_panorama() -> Texture2D:
+	if _pano:
+		return _pano   # (generated once: ~30k pixel writes in GDScript)
+	_pano = _studio_panorama_build()
+	return _pano
+
+
+static func _studio_panorama_build() -> Texture2D:
 	var w := 256
 	var h := 128
 	var img := Image.create(w, h, false, Image.FORMAT_RGBF)

@@ -109,6 +109,10 @@ func _drivers() -> Array:
 func _physics_process(dt: float) -> void:
 	if game == null or game.world == null or game.player == null:
 		return
+	# Sky Arena / Sky Tournament: everyone is hundreds of metres above the
+	# streets; there's no traffic within reach to swap for a wreck.
+	if game.is_battle() or game.is_tournament():
+		return
 	Prof.begin("wrecks")
 	# Traffic near you, re-listed every 0.1 s with room to spare (a driver
 	# within DRIVERS_R, a car within 28 m of it, 0.1 s of travel).

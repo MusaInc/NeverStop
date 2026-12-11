@@ -79,6 +79,15 @@ var _rest: Array = []             # per surface: original vertices
 ## over the whole body, tens of ms on the 50k-triangle cars).
 var _cells: Array = []
 var _vtris: Array = []
+## The car's own body mesh once dented, and per surface its encoded vertex
+## stream (positions, then normal/tangent): later dents patch that stream in
+## place (surface_update_vertex_region) instead of building a new mesh, so
+## a collision no longer allocates and uploads a whole 20-surface body (perf
+## pass 2026-12-11). _lods: the model's LOD index lists, kept on rebuilds.
+var _own_mesh: ArrayMesh
+var _own_lost_n := -1
+var _vdata: Array = []
+var _lods: Array = []
 const DENT_CELL := 0.5
 var dirt := 0.0
 var siren_on := false
@@ -1111,7 +1120,8 @@ func _dent_job(dents: Array) -> Dictionary:
 			"v": arr[Mesh.ARRAY_VERTEX], "n": arr[Mesh.ARRAY_NORMAL],
 			"rest": _rest[s], "cells": _cells[s], "idx": _rest_idx[s],
 			"vtris": _vtris[s] if s < _vtris.size() else [],
-			"kind": _surf_kinds[s] if s < _surf_kinds.size() else ""})
+			"kind": _surf_kinds[s] if s < _surf_kinds.size() else "",
+			"vb": _vdata[s] if s < _vdata.size() else PackedByteArray()})
 	return {"dents": dents.duplicate(), "surfs": surfs, "size": car.spec["size"], "aabb": body.mesh.get_aabb()}
 
 
@@ -1122,6 +1132,7 @@ static func _dent_compute(job: Dictionary) -> Dictionary:
 	var aabb: AABB = job["aabb"]
 	var body_center := Vector3(0.0, aabb.position.y + aabb.size.y * 0.45, aabb.get_center().z)
 	var surfs: Array = job["surfs"]
+	var moved_all := {}   # surface -> {vertex: true} over every dent of the job
 	for dent: Array in job["dents"]:
 		var c: Vector3 = dent[0]
 		var d: Vector3 = dent[1]
@@ -1191,17 +1202,25 @@ static func _dent_compute(job: Dictionary) -> Dictionary:
 								moved[i] = true
 								hit = true
 			if hit:
+				var ma: Dictionary = moved_all.get(s, {})
+				ma.merge(moved)
+				moved_all[s] = ma
 				var nrm = out[s][1] if out.has(s) else sf["n"]
 				var idx: PackedInt32Array = sf["idx"]
 				if not is_brittle and nrm != null and idx.size() >= 3:
 					nrm = _recompute_normals(v, idx, nrm as PackedVector3Array, moved, sf["vtris"])
 				out[s] = [v, nrm]
+	# The new vertex streams, for patching the car's mesh in place.
+	for s: int in out:
+		var vb: PackedByteArray = (surfs[s] as Dictionary).get("vb", PackedByteArray())
+		out[s].append(_patch_stream(vb, out[s][0], out[s][1], moved_all.get(s, {})))
 	return out
 
 
 func _dent_apply(res: Dictionary) -> void:
 	if res.is_empty():
 		return
+	var patch := _own_mesh != null and body.mesh == _own_mesh and _own_lost_n == _lost.size()
 	for s: int in res:
 		if s >= _arrays.size():
 			continue
@@ -1209,6 +1228,16 @@ func _dent_apply(res: Dictionary) -> void:
 		arr[Mesh.ARRAY_VERTEX] = res[s][0]
 		if res[s][1] != null:
 			arr[Mesh.ARRAY_NORMAL] = res[s][1]
+		var b: PackedByteArray = res[s][2] if (res[s] as Array).size() > 2 else PackedByteArray()
+		if s < _vdata.size():
+			_vdata[s] = b
+		if b.is_empty():
+			patch = false
+	if patch:
+		for s: int in res:
+			if s < _arrays.size():
+				_own_mesh.surface_update_vertex_region(s, 0, res[s][2])
+		return
 	_rebuild()
 
 
@@ -1277,12 +1306,15 @@ func dented_point(p: Vector3) -> Vector3:
 static func _recompute_normals(v: PackedVector3Array, idx: PackedInt32Array, old_nrm: PackedVector3Array, moved: Dictionary, vtris: Array = []) -> PackedVector3Array:
 	var nrm := old_nrm.duplicate()
 	var accum := {}
-	if not vtris.is_empty():
+	if vtris.size() == 2:
+		var off: PackedInt32Array = vtris[0]
+		var ids: PackedInt32Array = vtris[1]
 		var seen := {}
 		for mvi: int in moved:
-			if mvi < 0 or mvi >= vtris.size():
+			if mvi < 0 or mvi + 1 >= off.size():
 				continue
-			for t: int in (vtris[mvi] as PackedInt32Array):
+			for k in range(off[mvi], off[mvi + 1]):
+				var t := ids[k]
 				if seen.has(t):
 					continue
 				seen[t] = true
@@ -1356,6 +1388,8 @@ func _ensure_copy_now() -> void:
 		_rest_idx.append(cache["idx"][s])
 		_cells.append(cache["cells"][s])
 		_vtris.append(cache["vtris"][s])
+		_vdata.append(cache["vdata"][s] if s < (cache.get("vdata", []) as Array).size() else PackedByteArray())
+		_lods.append(cache["lods"][s] if s < (cache.get("lods", []) as Array).size() else {})
 
 
 static var _dent_cache := {}
@@ -1378,8 +1412,11 @@ static func pin_dent_cache(path: String) -> void:
 
 
 static func _trim_dent_cache() -> void:
+	# At most DENT_CACHE_MAX bodies in all, or the pinned ones plus two
+	# (each is ~9 MB; it used to allow DENT_CACHE_MAX on top of the pins).
+	var cap := maxi(DENT_CACHE_MAX, dent_pinned.size() + 2)
 	var i := 0
-	while _dent_cache_order.size() - i > DENT_CACHE_MAX and i < _dent_cache_order.size():
+	while _dent_cache_order.size() > cap and i < _dent_cache_order.size():
 		var k: String = _dent_cache_order[i]
 		if dent_pinned.has(k):
 			i += 1
@@ -1414,12 +1451,14 @@ static func warm_dent_cache_async(path: String, src: Mesh = null, on_ready := Ca
 		var sm := src.surface_get_material(s)
 		raw_kinds.append(sm.resource_name if sm else "")
 	var task_id := WorkerThreadPool.add_task(func():
-		var c := {"arrays": [], "rest": [], "idx": [], "cells": [], "vtris": [], "kinds": []}
+		var c := {"arrays": [], "rest": [], "idx": [], "cells": [], "vtris": [], "kinds": [], "vdata": [], "lods": []}
 		var pm_all: Array = []
 		for s in raw_arrays.size():
 			var arr: Array = raw_arrays[s]
-			var rv := (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).duplicate()
-			var ridx := (arr[Mesh.ARRAY_INDEX] as PackedInt32Array).duplicate()
+			# (Read-only: packed arrays are copy-on-write, so these share the
+			# surface arrays' memory instead of copying it.)
+			var rv: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			var ridx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
 			var skind: String = raw_kinds[s]
 			c["arrays"].append(arr)
 			c["rest"].append(rv)
@@ -1427,7 +1466,9 @@ static func warm_dent_cache_async(path: String, src: Mesh = null, on_ready := Ca
 			c["cells"].append(_cells_for(rv))
 			c["vtris"].append(_vtris_for(rv.size(), ridx))
 			c["kinds"].append(skind)
+			c["vdata"].append(_encode_stream(arr))
 			pm_all.append(_part_map_surface(rv, ridx, skind, aabb))
+		c["lods"] = _gen_lods(c["arrays"])
 		var plists := _build_part_lists(c["idx"], pm_all)
 		_finish_warm_async.call_deferred(path, c, pm_all, plists), false, "car dent cache")
 	_warm_tasks[path] = task_id
@@ -1515,12 +1556,14 @@ static func warm_dent_cache(path: String, src: Mesh = null) -> Dictionary:
 		return _dent_cache[path]
 	if src == null:
 		src = load_mesh(path)
-	var c := {"arrays": [], "rest": [], "idx": [], "cells": [], "vtris": [], "kinds": []}
+	var c := {"arrays": [], "rest": [], "idx": [], "cells": [], "vtris": [], "kinds": [], "vdata": [], "lods": []}
 	if src != null:
 		for s in src.get_surface_count():
 			var arr := src.surface_get_arrays(s)
-			var rv := (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).duplicate()
-			var ridx := (arr[Mesh.ARRAY_INDEX] as PackedInt32Array).duplicate()
+			# (Read-only: packed arrays are copy-on-write, so these share the
+			# surface arrays' memory instead of copying it.)
+			var rv: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			var ridx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
 			var sm := src.surface_get_material(s)
 			c["arrays"].append(arr)
 			c["rest"].append(rv)
@@ -1528,6 +1571,8 @@ static func warm_dent_cache(path: String, src: Mesh = null) -> Dictionary:
 			c["cells"].append(_cells_for(rv))
 			c["vtris"].append(_vtris_for(rv.size(), ridx))
 			c["kinds"].append(sm.resource_name if sm else "")
+			c["vdata"].append(_encode_stream(arr))
+		c["lods"] = _gen_lods(c["arrays"])
 		_part_lists(path, c["idx"], part_map(path, src))   # (panels: loading, not mid-crash)
 	_dent_cache[path] = c
 	_dent_cache_order.erase(path)
@@ -1552,26 +1597,26 @@ static func _cells_for(rv: PackedVector3Array) -> Dictionary:
 
 
 ## Per-vertex incident triangle index lists for O(|moved|) normal recomputation.
+## Vertex -> triangles adjacency, compact (perf pass 2026-12-11): [offsets
+## (v_count + 1), triangle ids] – the triangles of vertex i are
+## ids[offsets[i] .. offsets[i + 1]). (Was one PackedInt32Array per vertex:
+## ~10 MB per body model in the dent cache, now ~0.6 MB.)
 static func _vtris_for(v_count: int, idx: PackedInt32Array) -> Array:
-	var tmp: Array = []
-	tmp.resize(v_count)
-	var tri_count := idx.size() / 3
-	for t in tri_count:
-		var base := t * 3
-		for k in 3:
-			var vi := idx[base + k]
-			var lst = tmp[vi]
-			if lst == null:
-				lst = []
-				tmp[vi] = lst
-			(lst as Array).append(t)
-	var empty := PackedInt32Array()
+	var off := PackedInt32Array()
+	off.resize(v_count + 1)
+	off.fill(0)
+	for vi in idx:
+		off[vi + 1] += 1
 	for i in v_count:
-		if tmp[i] == null:
-			tmp[i] = empty
-		else:
-			tmp[i] = PackedInt32Array(tmp[i])
-	return tmp
+		off[i + 1] += off[i]
+	var fill := off.slice(0, v_count)
+	var ids := PackedInt32Array()
+	ids.resize(idx.size())
+	for k in idx.size():
+		var vi := idx[k]
+		ids[fill[vi]] = k / 3
+		fill[vi] += 1
+	return [off, ids]
 
 
 ## The working copy back into the body (dents, minus any panels that fell off).
@@ -1594,13 +1639,121 @@ func _rebuild() -> void:
 			arr[Mesh.ARRAY_INDEX] = idx
 		else:
 			arr[Mesh.ARRAY_INDEX] = _rest_idx[s]
-		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		# The model's LODs (same vertices, so still valid) while the body is
+		# whole; with a panel gone they'd still draw it, so none then.
+		var lods: Dictionary = _lods[s] if _lost.is_empty() and s < _lods.size() else {}
+		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr, [], lods)
 	body.mesh = am
+	_own_mesh = am
+	_own_lost_n = _lost.size()
 	for s in mats.size():
 		body.set_surface_override_material(s, mats[s])
 
 
+## A surface's vertex stream as the engine encodes it for this format
+## (format version 2, uncompressed): float positions for every vertex, then
+## per vertex the normal and tangent as octahedral 2 x u16 each. Built here
+## because the engine's own read-back (RenderingServer.mesh_get_surface)
+## reads the GPU buffer and, in 4.5, returns a self-referencing "lods"
+## array (a leak, and a hang for anything that walks it).
+static func _encode_stream(arr: Array) -> PackedByteArray:
+	var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var n := v.size()
+	var out := v.to_byte_array()
+	var nrm = arr[Mesh.ARRAY_NORMAL]
+	if nrm == null:
+		return out
+	var tan = arr[Mesh.ARRAY_TANGENT]
+	var na := nrm as PackedVector3Array
+	var ta := tan as PackedFloat32Array if tan != null else PackedFloat32Array()
+	var has_t := ta.size() == n * 4
+	var nts := 8 if has_t else 4
+	var base := out.size()
+	out.resize(base + n * nts)
+	for i in n:
+		var e := _oct(na[i])
+		var o := base + i * nts
+		out.encode_u16(o, e.x)
+		out.encode_u16(o + 2, e.y)
+		if has_t:
+			var te := _oct_tangent(Vector3(ta[i * 4], ta[i * 4 + 1], ta[i * 4 + 2]), ta[i * 4 + 3])
+			out.encode_u16(o + 4, te.x)
+			out.encode_u16(o + 6, te.y)
+	return out
+
+
+static func _oct_tangent(tv: Vector3, sgn: float) -> Vector2i:
+	var o := _oct_f(tv)
+	var y := maxf(o.y, 1.0 / 32767.0) * 0.5 + 0.5
+	if sgn < 0.0:
+		y = 1.0 - y
+	return Vector2i(clampi(int(o.x * 65535.0), 0, 65535), clampi(int(y * 65535.0), 0, 65535))
+
+
+## The model's LODs, generated as the importer does (the imported ones
+## can't be read back: see _encode_stream). The vertices stay as they are,
+## so the lists index the car's own (dented) arrays. Per surface:
+## {edge length: indices}.
+static func _gen_lods(arrays: Array) -> Array:
+	var im := ImporterMesh.new()
+	for a: Array in arrays:
+		im.add_surface(Mesh.PRIMITIVE_TRIANGLES, a)
+	im.generate_lods(25.0, 60.0, [])
+	var out: Array = []
+	for s in im.get_surface_count():
+		var d := {}
+		for l in im.get_surface_lod_count(s):
+			d[im.get_surface_lod_size(s, l)] = im.get_surface_lod_indices(s, l)
+		out.append(d)
+	return out
+
+
+## The car's vertex stream after a dent: positions replaced wholesale
+## (native), the normal re-encoded for each moved vertex only (Godot's
+## octahedral 2 x u16 encoding), tangents untouched (dents never change them).
+static func _patch_stream(vb: PackedByteArray, v: PackedVector3Array, nrm, moved: Dictionary) -> PackedByteArray:
+	var n := v.size()
+	if vb.is_empty() or n == 0:
+		return PackedByteArray()
+	var nts := (vb.size() - n * 12) / n
+	var out := v.to_byte_array()
+	if nts == 0:
+		return out
+	out.append_array(vb.slice(n * 12))
+	if nrm == null:
+		return out
+	var na := nrm as PackedVector3Array
+	var base := n * 12
+	for i: int in moved:
+		var e := _oct(na[i])
+		out.encode_u16(base + i * nts, e.x)
+		out.encode_u16(base + i * nts + 2, e.y)
+	return out
+
+
+static func _oct(nv: Vector3) -> Vector2i:
+	var o := _oct_f(nv)
+	return Vector2i(clampi(int(o.x * 65535.0), 0, 65535), clampi(int(o.y * 65535.0), 0, 65535))
+
+
+## Vector3.octahedron_encode(): 0..1 on both axes.
+static func _oct_f(nv: Vector3) -> Vector2:
+	var l1 := absf(nv.x) + absf(nv.y) + absf(nv.z)
+	if l1 < 1e-12:
+		return Vector2(0.5, 0.5)
+	var q := nv / l1
+	var o := Vector2(q.x, q.y)
+	if q.z < 0.0:
+		o = Vector2((1.0 - absf(q.y)) * (1.0 if q.x >= 0.0 else -1.0), (1.0 - absf(q.x)) * (1.0 if q.y >= 0.0 else -1.0))
+	return o * 0.5 + Vector2(0.5, 0.5)
+
+
 func reset_dents() -> void:
+	# A pooled car comes back clean: its materials follow the reset damage
+	# state (scuffs, glass, lamps) and it's solid again (no lens fade left
+	# over from the camera brushing it in its last life).
+	refresh_damage()
+	set_lens_fade(0.0)
 	_finish_dent_task()
 	_dent_pending.clear()
 	_dent_gen += 1
@@ -1626,6 +1779,10 @@ func reset_dents() -> void:
 	if not _deformed:
 		return
 	_deformed = false
+	_own_mesh = null
+	_own_lost_n = -1
+	_vdata.clear()
+	_lods.clear()
 	_arrays.clear()
 	_rest.clear()
 	_cells.clear()

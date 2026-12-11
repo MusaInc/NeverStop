@@ -280,6 +280,10 @@ func setup(p_spec: Dictionary, p_role := "player") -> void:
 		r.collision_mask = RAY_MASK
 		r.add_exception(self)
 		r.hit_back_faces = false
+		# Cast only on demand (force_raycast_update in _physics_process): an
+		# enabled RayCast3D also casts itself every physics tick, doubling the
+		# suspension queries, and kept casting on frozen parked cars.
+		r.enabled = false
 		add_child(r)
 		_rays.append(r)
 	# Inertia: a box of the car's size, a little more yaw inertia for stability.
@@ -482,6 +486,7 @@ func max_steer_angle() -> float:
 var park_lock := false
 var occupied := false
 var _still := 0.0
+var _rest_t := 0.0   # a wreck at rest this long may sleep (see _physics_process)
 
 
 func _physics_process(dt: float) -> void:
@@ -489,6 +494,21 @@ func _physics_process(dt: float) -> void:
 	if freeze:
 		Prof.end("car")
 		return
+	# Wrecks (disabled AI cars) that have come to rest sleep in Jolt: no
+	# contacts solved, no CCD, and none of this script while asleep. Any hit
+	# wakes them (Jolt) and place() puts a recycled car back on full duty.
+	if disabled and not immortal:
+		if sleeping:
+			Prof.end("car")
+			return
+		var slow := linear_velocity.length_squared() < 0.04 and angular_velocity.length_squared() < 0.04
+		_rest_t = _rest_t + dt if slow else 0.0
+		var settle := _rest_t > 1.0
+		if can_sleep != settle:
+			can_sleep = settle
+			continuous_cd = not settle
+	elif can_sleep:
+		_wake_duty()
 	if park_lock and not occupied:
 		_still = _still + dt if linear_velocity.length() < 0.15 and angular_velocity.length() < 0.15 else 0.0
 		if _still > 0.6:
@@ -1484,8 +1504,17 @@ func _wear_part(pn: String, k: float, at: Vector3, n: Vector3) -> void:
 		part_lost.emit(pn, at, n)
 
 
+func _wake_duty() -> void:
+	_rest_t = 0.0
+	can_sleep = false
+	continuous_cd = true
+	sleeping = false
+
+
 ## Teleport (recovery / pooling): zero momentum, clear wheel history.
 func place(xf: Transform3D, vel := Vector3.ZERO) -> void:
+	if can_sleep:
+		_wake_duty()
 	if park_lock:
 		freeze = false
 		_still = 0.0

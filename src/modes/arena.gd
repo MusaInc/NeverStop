@@ -174,6 +174,9 @@ func _build_sky() -> void:
 	_sky_wall.material_override = _metal(Color(0.17, 0.18, 0.2))
 	_sky_wall.position = top.position
 	_sky_wall.scale = Vector3(SKY_R, 1.0, SKY_R)
+	# Hidden until the edge first falls in: at full size it sat exactly on
+	# the top's own wall and z-fought with it (as _set_sky_radius decides).
+	_sky_wall.visible = false
 	add_child(_sky_wall)
 	# Everything under the deck hangs from one pivot (scaled with the disc).
 	_sky_under = Node3D.new()
