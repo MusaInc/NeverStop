@@ -1,3 +1,15 @@
+# Status: 2026-12-11 (Sky Tournament + ear pass, 3.3.0, branch `sky-tournament`)
+
+Owner: "finish never stop updates and improve sound effects – they are accurate but annoying, especially sirens", then "push testflight".
+
+- **Sky Tournament replaces Rooftop Rumble** (see `docs/TOURNAMENT.md`): 24 drivers, obstacle race → survival → final, profiles/levels/rewards, spectator, results. Unit 64/64; game 26/27 (`test_9g_sky_tournament` ok; the miss is the known-flaky `test_2e_forward_interception`). A full bot tournament (`--mode=tournament --quick --seed=7`) runs to a champion with no script errors.
+- **Sound, easier on the ear** (`tools/audio/gen_sounds.py assets/audio soft` regenerates just these):
+  - Sirens: sine-led two-driver tone instead of a saturated square-ish horn, no 2.4 kHz horn peak, a broad dip over 2.5–5 kHz (`soften()`), narrower and lower sweeps (wail 560–1100 Hz, yelp 620–1100 Hz at 0.33 s a cycle, was 0.25 s), loops now exactly seamless (whole cycles; the old ones clicked every 4 s). 2–5 kHz share of the energy 10 % → 0.3 %; files 4–6 dB quieter.
+  - In game (`AudioDirector`): sirens −6 dB more, smaller unit size, muffled with distance (attenuation filter 2.6 kHz), and they settle up to 6 dB lower over a long chase (`_siren_fatigue`; a unit arriving close or 4 s of quiet resets it).
+  - Tyre squeal, metal scrape, glass, crashes and the air horn retuned away from the 2–5 kHz glare and capped lower; a gentle EQ on the SFX bus (−3 dB at 3.2 kHz, −2 dB at 10 kHz).
+- **New logo** (owner-supplied 2026-12-11: NS over a red swoosh, no NEVER STOP line), and per the owner "more white, less silver": `tools/brand/whiten_mark.py` lifts the silver letters to near-white (keeps a soft sheen, red untouched) from the untouched artwork in `assets/brand/ns_logo_master_silver.jpg` → `ns_logo_master.jpg`, app icon = the whole square artwork. Then `extract_logo.py` (mark = logo now) and `make_splash.py`. The title screen puts "NEVER STOP" in the wide italic under the mark. Store screenshots still carry the old logo.
+- Not verified on a real iPhone/iPad, and nobody has listened on real speakers yet: the mix is judged from spectra and levels only.
+
 # Status: 2026-12-10 (new logo, 3.2.1 release candidate, branch `pursuit-pass`)
 
 Owner: "new logo for neverstop, adjust game to match logo style".

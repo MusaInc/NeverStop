@@ -1,9 +1,10 @@
 NEVER STOP is a single-player, offline arcade driving game. There is no account, no network use, no in-app purchases, no ads and no user-generated content, so no login or demo account is needed.
 
 HOW TO PLAY
-After the loading screen, the title screen shows three modes: Pursuit, Sky Arena and Rooftop Rumble. PLAY starts the selected one.
+After the loading screen, the title screen shows three modes: Pursuit, Sky Arena and Sky Tournament. PLAY starts the selected one.
 - Pursuit: escape the police for as long as you can. You are only caught ("BUSTED") when police cars box you in and you stop.
-- Sky Arena / Rooftop Rumble: ten cars on a platform high above the city. Push the others off; the last car on it wins.
+- Sky Arena: ten cars on a platform high above the city. Push the others off; the last car on it wins.
+- Sky Tournament: you and 23 computer-controlled drivers (offline; their names are generated) play three rounds: an obstacle race (the first 16 to finish qualify), a survival round (the last 8 qualify) and a final (last car standing wins). If you are eliminated you can watch the rest or go straight to the results.
 Touch controls (landscape): slide a thumb on the left half to steer. On the right half, hold to accelerate, drag down to brake or reverse, drag up for nitro, and drag sideways to drift. JUMP and DROP buttons appear when those Workshop parts are fitted. Pause is at the top left. A short coach on the first run teaches the controls, and How to play on the title screen explains the rules. Game controllers and keyboards also work.
 Garage, Upgrades, Maps, Career and Settings are on the title screen. Cash is earned only by playing; there are no real-money purchases.
 

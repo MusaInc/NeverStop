@@ -377,10 +377,17 @@ func _draw() -> void:
 	if _stamp_t >= 0.0:
 		_draw_stamp(vp)
 		return
-	_draw_intensity(vp)
 	# Screen flash (damage, spike strip, bust).
 	if _flash > 0.0:
 		draw_rect(Rect2(Vector2.ZERO, vp), Color(_flash_col, _flash * 0.22))
+	if game and game.get("tourney"):
+		# Sky Tournament: TourneyHud has the rest; the speedo when we're driving.
+		if game.tourney.player_driving():
+			_draw_speed(s, vp)
+		if _warn_t > 0.0:
+			_draw_warning(vp)
+		return
+	_draw_intensity(vp)
 	if Settings.high_contrast_hud:
 		# Solid backing behind every readout (bright skies, glare, low vision).
 		var hx := s.position.x + (62.0 if touch_mode else 0.0)

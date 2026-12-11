@@ -13,7 +13,7 @@ declare -A SHOTS=(
   [bridge]="7,9,11,13 --play --bot --heat=3 --at=0,-21,-90 --time=17 --seed=4"
   [jump]="2.0,2.1,2.2,2.3,2.4 --play --bot --heat=3 --scenario=ramp --ramp=5 --time=16 --seed=3"
   [sky]="5,6,7,9 --play --bot --mode=sky --time=18 --seed=2"
-  [roofs]="12,15,18,21 --play --bot --mode=rooftops --time=12 --seed=2"
+  [tourney]="14,18,22,26 --play --bot --mode=tournament --quick --seed=4"
   [garage]="3 --menu=garage --garage-tab=workshop --time=12 --seed=1"
 )
 render() {  # device WxH name

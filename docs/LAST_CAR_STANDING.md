@@ -24,7 +24,7 @@ a server address and UDP port. The room queues humans, starts when full or after
 20 seconds, and optionally fills its selected capacity with explicitly named bots.
 The host can start early. Rooms support 2–100 competitors. The host is authoritative;
 a dedicated server removes the host-player dependency. The original Pursuit, Sky
-Arena and Rooftop Rumble remain in the original scene and save/progression flow.
+Arena and Sky Tournament remain in the original scene and save/progression flow.
 
 ```sh
 # Dedicated server. Expose UDP 27970 for Internet clients.

@@ -57,15 +57,14 @@ func positions() -> Array:
 	return live.map(func(p): return p["pos"])
 
 
-## Nearest crate within r of p (and on the same rooftop deck), or INF.
+## Nearest crate within r of p, or INF.
 func nearest(p: Vector3, r: float) -> Vector3:
 	var best := Vector3.INF
 	var bd := r
-	var my_deck := arena.deck_of(p) if arena.kind == Arena.Kind.ROOFTOPS else -1
 	for c in live:
 		var q: Vector3 = c["pos"]
 		var d := q.distance_to(p)
-		if d < bd and (my_deck < 0 or arena.deck_of(q) == my_deck):
+		if d < bd:
 			bd = d
 			best = q
 	return best
@@ -169,8 +168,6 @@ func _spawn() -> void:
 			continue
 		var top := arena._top_y(p)
 		p.y = top
-		if arena.kind == Arena.Kind.ROOFTOPS and is_inside_tree() and not arena._slot_open(p + Vector3.UP * 0.6, Transform3D(Basis(), p)):
-			continue
 		var crowded := false
 		for q in live:
 			if (q["pos"] as Vector3).distance_to(p) < 9.0:

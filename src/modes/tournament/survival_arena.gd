@@ -17,11 +17,14 @@ var t := 0.0
 var rng := RandomNumberGenerator.new()
 var cars: Array = []
 var sudden := false              # escalation (survival round ran long)
+var live := false                # set at GO: nothing moves or crumbles before
 
 # --- tiles
-const HEX := 3.4                 # tile circumradius
+const HEX := 2.3                 # tile circumradius
+const WEAR := 1.0                # seconds of car on a tile before it starts to go
 const LAYER_GAP := 13.0
-const SHAKE := 0.55
+const SHAKE := 0.8                # a touched tile shakes this long, then drops
+const GRACE := 2.5                # after GO: tiles hold while everyone gets moving
 var layers := 2
 var _tiles: Array = []           # per layer: Array of {q, r, p (local), state, t, shape, idx}
 var _mm: Array = []              # per layer MultiMesh
@@ -48,8 +51,8 @@ func build(seed: int, p_variant: String, final_round: bool) -> TourneySurvival:
 	variant = p_variant
 	name = "SurvivalArena"
 	if variant == "tiles":
-		layers = 3 if final_round else 2
-		radius = 21.0 if final_round else 25.0
+		layers = 3
+		radius = 25.0 if final_round else 30.0
 		title = "Tile Drop"
 		rule = "Tiles drop after you touch them. Don't fall through the bottom floor."
 		_build_tiles()
@@ -121,7 +124,7 @@ func _build_tiles() -> void:
 				cs.position = Vector3(p2.x, y - 0.55, p2.y)
 				body.add_child(cs)
 				look[Vector2i(q, r)] = list.size()
-				list.append({"q": q, "r": r, "p": Vector3(p2.x, y, p2.y), "state": 0, "t": 0.0, "shape": cs, "spin": rng.randf_range(-2.0, 2.0)})
+				list.append({"q": q, "r": r, "p": Vector3(p2.x, y, p2.y), "state": 0, "t": 0.0, "shape": cs, "spin": rng.randf_range(-2.0, 2.0), "wear": 0.0})
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
 		mm.use_colors = true
@@ -138,8 +141,28 @@ func _build_tiles() -> void:
 		_tiles.append(list)
 		_mm.append(mm)
 		_lookup.append(look)
-		# A glowing ring marks each floor's edge.
+		# A glowing ring marks each floor's edge, and a low kerb round it
+		# (a shove into it is caught; a big hit still hops it).
 		TourneyKit.ring(self, radius + 0.6, 0.25, Transform3D(Basis(), Vector3(0.0, y - 0.6, 0.0)), TourneyKit.glow(_layer_cols[k % 3], 2.4))
+		var kr := radius + HEX * 0.45 + 0.4
+		TourneyKit.ring(self, kr, 0.32, Transform3D(Basis(), Vector3(0.0, y + 0.38, 0.0)), TourneyKit.gloss(TourneyKit.CREAM, 0.3))
+		_kerb(body, kr, y, 40)
+
+
+## Collision for a round kerb: n boxes round radius r on a floor at y.
+func _kerb(body: CollisionObject3D, r: float, y: float, n: int, a0 := 0.0, a1 := TAU) -> Array:
+	var out: Array = []
+	var span := (a1 - a0) / n
+	for i in n:
+		var a := a0 + span * (i + 0.5)
+		var cs := CollisionShape3D.new()
+		var sh := BoxShape3D.new()
+		sh.size = Vector3(0.7, 0.75, r * span + 0.3)
+		cs.shape = sh
+		cs.transform = Transform3D(Basis(Vector3.UP, -a), Vector3(cos(a) * r, y + 0.37, sin(a) * r))
+		body.add_child(cs)
+		out.append(cs)
+	return out
 
 
 func _tile_xf(tl: Dictionary, age: float) -> Transform3D:
@@ -166,12 +189,16 @@ func _tile_col(k: int, tl: Dictionary, age: float) -> Color:
 	c.a = 1.0
 	if int(tl["state"]) == 1:
 		c = c.lerp(Color(1, 1, 1), 0.4 + 0.4 * sin(age * 40.0))
+	elif float(tl.get("wear", 0.0)) > 0.0:
+		# Worn: darker and redder the closer it is to going.
+		var w := clampf(float(tl["wear"]) / WEAR, 0.0, 1.0)
+		c = c.lerp(Color(0.55, 0.08, 0.12), w * 0.6)
 	return c
 
 
 func _tick_tiles(dt: float) -> void:
-	# Touches.
-	for car in cars:
+	# Touches (not in the first seconds: a car from rest can't clear a tile).
+	for car in (cars if t > GRACE else []):
 		if not is_instance_valid(car):
 			continue
 		var lp := to_local((car as Node3D).global_position)
@@ -184,8 +211,14 @@ func _tick_tiles(dt: float) -> void:
 			if idx >= 0:
 				var tl: Dictionary = _tiles[k][idx]
 				if int(tl["state"]) == 0:
-					tl["state"] = 1
-					tl["t"] = t
+					# Worn down by the time cars spend on it (a quick pass
+					# doesn't drop it; parking on it does).
+					tl["wear"] = float(tl["wear"]) + dt * (1.6 if sudden else 1.0)
+					if float(tl["wear"]) >= WEAR:
+						tl["state"] = 1
+						tl["t"] = t
+					else:
+						_mm[k].set_instance_color(idx, _tile_col(k, tl, 0.0))
 	var shake := SHAKE * (0.7 if sudden else 1.0)
 	for k in layers:
 		var list: Array = _tiles[k]
@@ -221,6 +254,14 @@ func tiles_left(k: int) -> int:
 		if int(tl["state"]) == 0:
 			n += 1
 	return n
+
+
+## 1 for a fresh tile, falling toward -1 as it wears; -2.2 for a hole.
+func _tile_value(p: Vector3, k: int) -> float:
+	var idx: int = _lookup[k].get(local_to_hex(Vector2(p.x, p.z)), -1)
+	if idx < 0 or int(_tiles[k][idx]["state"]) != 0:
+		return -2.2
+	return lerpf(1.0, -1.0, clampf(float(_tiles[k][idx]["wear"]) / WEAR, 0.0, 1.0))
 
 
 func _solid_local(p: Vector3, k: int) -> bool:
@@ -265,7 +306,14 @@ func _build_spin(final_round: bool) -> void:
 		cs.shape = sh
 		body.add_child(cs)
 		var at := first + order.find(s) * (8.0 if final_round else 9.0)
-		_sectors.append({"shape": cs, "mesh": mi, "mat": m, "at": at, "state": 0, "a0": a0, "a1": a1})
+		# The rim kerb rides on the sector (it goes when the sector does).
+		var lip := MeshInstance3D.new()
+		lip.mesh = _sector_mesh(SPIN_R - 0.7, SPIN_R, a0, a1, 0.75)
+		lip.position.y = 0.75
+		lip.material_override = TourneyKit.gloss(TourneyKit.CREAM, 0.3)
+		mi.add_child(lip)
+		var kerbs := _kerb(body, SPIN_R - 0.35, 0.0, 5, a0, a1)
+		_sectors.append({"shape": cs, "mesh": mi, "mat": m, "at": at, "state": 0, "a0": a0, "a1": a1, "kerbs": kerbs})
 	TourneyKit.cyl(self, INNER_R * 0.8, 4.0, 14.0, Transform3D(Basis(), Vector3(0.0, -8.6, 0.0)), TourneyKit.gloss(TourneyKit.NAVY, 0.6), 24)
 	TourneyKit.ring(self, SPIN_R + 0.4, 0.3, Transform3D(Basis(), Vector3(0.0, -0.8, 0.0)), TourneyKit.glow(TourneyKit.LEMON, 2.4))
 	# Pillar and bars.
@@ -278,7 +326,7 @@ func _build_spin(final_round: bool) -> void:
 	pc.position = Vector3(0.0, 1.7, 0.0)
 	body.add_child(pc)
 	_spin_dir = 1.0 if rng.randf() < 0.5 else -1.0
-	_omega = 0.75 if final_round else 0.65
+	_omega = 0.62 if final_round else 0.5
 	_bar = _make_bar("Sweeper", SPIN_R - 0.5, TourneyKit.PINK)
 	_bar2 = _make_bar("Sweeper2", SPIN_R * 0.62, TourneyKit.CYAN)
 	_bar2.position.y = -3.0
@@ -331,7 +379,7 @@ func _sector_mesh(r0: float, r1: float, a0: float, a1: float, h: float) -> Array
 
 func _tick_spin(dt: float) -> void:
 	# Faster as the round goes on (and much faster in sudden death).
-	var w := _omega + minf(t, 90.0) * 0.006 + (0.35 if sudden else 0.0)
+	var w := _omega + minf(t, 90.0) * 0.005 + (0.3 if sudden else 0.0)
 	_angle += w * dt * _spin_dir
 	_bar.rotation.y = _angle
 	if t > 30.0 or sudden:
@@ -352,6 +400,8 @@ func _tick_spin(dt: float) -> void:
 				sc["state"] = 2
 				sc["t"] = t
 				(sc["shape"] as CollisionShape3D).disabled = true
+				for kc: CollisionShape3D in sc["kerbs"]:
+					kc.disabled = true
 				(sc["mat"] as ShaderMaterial).set_shader_parameter("flash", 0.0)
 		elif st == 2:
 			var age := t - float(sc["t"])
@@ -384,13 +434,13 @@ func _tick_spin(dt: float) -> void:
 				continue
 			for s in [0.0, PI]:
 				# Godot: rotation.y = a turns +x toward -z; in atan2(z, x) terms that's -a.
-				var a_bar := -ang + s
+				var a_bar: float = -ang + s
 				var da := wrapf(a_car - a_bar, -PI, PI)
 				if absf(da * rr) < 1.5:
 					# The bar's angle (atan2(z, x)) runs at -spin for bar 0, +spin for bar 1.
 					var f := -_spin_dir if bar_i == 0 else _spin_dir
 					var tang := Vector3(-sin(a_bar), 0.0, cos(a_bar)) * f
-					car.linear_velocity += global_transform.basis * (tang * clampf(w * rr * 1.3 + 6.0, 8.0, 26.0)) + Vector3.UP * 3.0
+					car.linear_velocity += global_transform.basis * (tang * clampf(w * rr * 0.7 + 3.5, 5.0, 13.0)) + Vector3.UP * clampf(w * rr * 0.18, 1.5, 4.5)
 					_hit[id] = t + 0.6
 					car.set_meta("smacked", t)
 
@@ -431,25 +481,53 @@ func is_out(car: Node3D) -> bool:
 	return to_local(car.global_position).y < lowest_y() - OUT_DROP
 
 
-## Spots round the top floor, facing the middle.
+## Spots round the top floor, facing the middle: never two cars on one
+## tile, never in the sweeper's path.
 func start_slots(n: int) -> Array:
+	var pts: Array = []
+	if variant == "tiles":
+		# Distinct tile centres, spread out (greedy farthest-point from a ring).
+		var cand: Array = []
+		for tl in _tiles[0]:
+			var p: Vector3 = tl["p"]
+			var d := Vector2(p.x, p.z).length()
+			if d > radius * 0.25 and d < radius * 0.8:
+				cand.append(Vector3(p.x, 0.8, p.z))
+		cand.sort_custom(func(a, b): return atan2(a.z, a.x) < atan2(b.z, b.x))
+		while pts.size() < n and not cand.is_empty():
+			var best := 0
+			var best_d := -1.0
+			for i in cand.size():
+				var md := INF
+				for q in pts:
+					md = minf(md, (cand[i] as Vector3).distance_to(q))
+				if pts.is_empty():
+					md = Vector2(cand[i].x, cand[i].z).length()
+				if md > best_d:
+					best_d = md
+					best = i
+			pts.append(cand[best])
+			cand.remove_at(best)
+	else:
+		var ring_r := radius * (0.62 if n > 10 else 0.5)
+		for i in n:
+			# Half a step round: the bar starts along x, between two cars.
+			var a := TAU * (i + 0.5) / n
+			pts.append(Vector3(cos(a) * ring_r, 0.8, sin(a) * ring_r))
 	var out: Array = []
-	var ring_r := radius * (0.62 if n > 10 else 0.5)
-	for i in n:
-		var a := TAU * i / n
-		var p := Vector3(cos(a) * ring_r, 0.8, sin(a) * ring_r)
-		if variant == "tiles":
-			# Sit on a tile centre.
-			var h := local_to_hex(Vector2(p.x, p.z))
-			var c2 := hex_to_local(h.x, h.y)
-			p = Vector3(c2.x, 0.8, c2.y)
+	for p: Vector3 in pts:
 		var look := -p
+		if variant == "tiles":
+			# Round the ring, not into the middle (they'd all meet there).
+			look = Vector3(-p.z, 0.0, p.x) - p * 0.25
 		look.y = 0.0
 		out.append(global_transform * Transform3D(Basis.looking_at(look.normalized(), Vector3.UP), p))
 	return out
 
 
 func _physics_process(dt: float) -> void:
+	if not live:
+		return
 	t += dt
 	if variant == "tiles":
 		_tick_tiles(dt)
@@ -485,17 +563,26 @@ func advise(car: Node3D, who: Dictionary, others: Array) -> Dictionary:
 		var s := 0.0
 		for d: float in [5.0, 9.0, 14.0]:
 			var q := lp + dir * d
-			var ok := _solid_local(q, layer) if variant == "tiles" else _spin_solid(q)
-			s += (1.0 if ok else -2.2) * (1.4 - d / 20.0)
+			var v := _tile_value(q, layer) if variant == "tiles" else (1.0 if _spin_solid(q) else -2.2)
+			s += v * (1.4 - d / 20.0)
 		# Away from the edge, keep a heading (a car can't stop on tiles).
 		var edge := Vector2(lp.x + dir.x * 10.0, lp.z + dir.z * 10.0).length()
 		s -= maxf(0.0, edge - (radius - 6.0)) * 0.25
 		s += dir.dot(fwd) * (1.2 if variant == "tiles" else 0.5)
+		# Keep clear of the others (a heap drops a whole patch of tiles).
+		for o in others:
+			if o == car or not is_instance_valid(o):
+				continue
+			var ol := to_local((o as Node3D).global_position) - lp
+			ol.y = 0.0
+			var od := ol.length()
+			if od < 14.0 and od > 0.1 and dir.dot(ol / od) > 0.6:
+				s -= (14.0 - od) / 14.0 * (2.2 if variant == "tiles" else 1.0) * (1.0 - rough * 0.6)
 		if variant == "spin":
 			# Stay just behind the sweeper (it's moving away from there).
 			var a_car := atan2(lp.z + dir.z * 8.0, lp.x + dir.x * 8.0)
 			for ang in [_angle, _angle + PI]:
-				var a_bar := -ang
+				var a_bar: float = -ang
 				# The bar's angle runs at -spin: da < 0 is ahead of it (danger).
 				var da := wrapf(a_car - a_bar, -PI, PI) * _spin_dir
 				if da < 0.0 and da > -0.9:

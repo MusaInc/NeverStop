@@ -115,6 +115,39 @@ func chase() -> void:
 	mode = "chase"
 
 
+## A scripted flyover: keys [[position, look-at, time s], ...], eased
+## between (Sky Tournament round intros). Holds on the last key.
+var _rail: Array = []
+var _rail_t := 0.0
+
+
+func rail(keys: Array) -> void:
+	if keys.is_empty():
+		return
+	mode = "rail"
+	_rail = keys
+	_rail_t = 0.0
+	global_position = keys[0][0]
+
+
+func _rail_step(dt: float) -> void:
+	_rail_t += dt
+	var i := 0
+	while i < _rail.size() - 2 and _rail_t > float(_rail[i + 1][2]):
+		i += 1
+	var a: Array = _rail[i]
+	var b: Array = _rail[mini(i + 1, _rail.size() - 1)]
+	var span := maxf(float(b[2]) - float(a[2]), 0.01)
+	var f := clampf((_rail_t - float(a[2])) / span, 0.0, 1.0)
+	f = f * f * (3.0 - 2.0 * f)
+	var p: Vector3 = (a[0] as Vector3).lerp(b[0], f)
+	var l: Vector3 = (a[1] as Vector3).lerp(b[1], f)
+	global_position = p
+	if p.distance_to(l) > 0.5:
+		look_at(l, Vector3.UP)
+	cam.fov = lerpf(cam.fov, fit_fov(58.0), 1.0 - exp(-2.0 * dt))
+
+
 ## The title's showcase: slow, low, long-lens shots of the car as it drives
 ## (front three-quarter, tracking side, rear three-quarter, nose-on), each
 ## drifting round the car and blending into the next – never a cut.
@@ -141,6 +174,8 @@ func _physics_process(dt: float) -> void:
 			_fixed(dt)
 		"cinema":
 			_cinema(dt)
+		"rail":
+			_rail_step(dt)
 		_:
 			_chase(dt)
 	_apply_shake(dt)

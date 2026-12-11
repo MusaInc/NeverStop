@@ -189,10 +189,10 @@ def tyres():
     sec = 3.0
     n = int(sec * SR)
     base = bp(noise(n), 900, 3800, 2)
-    base = peaks(base, [1250, 1900, 2700], q=14, gain=8)
-    am = 0.75 + 0.25 * np.sin(2 * np.pi * 7.3 * tt(sec)) * np.sin(2 * np.pi * 1.1 * tt(sec))
-    x = base * am
-    write("tyre_squeal", level(loopify(x, 0.5), -16))
+    base = peaks(base, [1150, 1700, 2300], q=10, gain=4)
+    am = 0.8 + 0.2 * np.sin(2 * np.pi * 7.3 * tt(sec)) * np.sin(2 * np.pi * 1.1 * tt(sec))
+    x = soften(base * am, -7.0, 4000)
+    write("tyre_squeal", level(loopify(x, 0.5), -19))
     # Skid on tarmac (scrub): lower, rougher.
     s = bp(noise(n), 200, 1400, 1.5) * (0.8 + 0.2 * np.sin(2 * np.pi * 13 * tt(sec)))
     write("tyre_scrub", level(loopify(s, 0.5), -18))
@@ -201,29 +201,68 @@ def tyres():
 
 
 # ------------------------------------------------------------------ sirens
-def siren_tone(freq_curve, sec):
+def soften(x, lo_db=-5.0, hi_cut=6500):
+    """Ear-friendly top end: a broad dip over the 2.5-5 kHz band the ear is
+    most sensitive to (where a siren or a squeal gets piercing) and a gentle
+    roll-off above `hi_cut`. Keeps the character, loses the fatigue."""
+    g = 10 ** (lo_db / 20)
+    def m(f):
+        dip = 1 - (1 - g) * np.exp(-((f - 3500) / 1400) ** 2)
+        roll = 1 / np.sqrt(1 + (f / hi_cut) ** 4)
+        return dip * roll
+    return spectral(x, m)
+
+
+def siren_tone(freq_curve, sec, detune=1.004):
+    """A rounder siren: a sine-led tone (soft 2nd/3rd harmonics, no square
+    edge, no saturation) through a gentle horn body, plus a second driver a
+    few cents off so it sounds like a real speaker pair rather than a test
+    tone. A slow tremolo keeps a long loop from boring into the ear."""
+    # Whole cycles per loop (the curve is two loops long), so the waveform
+    # meets itself at the loop point instead of clicking.
+    loop_cycles = np.sum(freq_curve[: len(freq_curve) // 2]) / SR
+    freq_curve = freq_curve * (round(loop_cycles) / loop_cycles)
+    d_cycles = loop_cycles * detune
+    detune_f = freq_curve * (round(d_cycles) / round(loop_cycles))
     phase = np.cumsum(freq_curve) / SR * 2 * np.pi
-    # A slightly square-ish horn: odd harmonics, through a horn resonance.
-    x = np.sin(phase) + 0.35 * np.sin(3 * phase) + 0.18 * np.sin(5 * phase) + 0.08 * np.sin(7 * phase)
-    x = peaks(x, [1100, 2400], q=2, gain=1.5)
-    return sat(x * 0.8, 1.6)
+    phase2 = np.cumsum(detune_f) / SR * 2 * np.pi
+    def voice(ph):
+        return np.sin(ph) + 0.22 * np.sin(2 * ph + 0.4) + 0.12 * np.sin(3 * ph) + 0.04 * np.sin(5 * ph)
+    x = voice(phase) * 0.62 + voice(phase2) * 0.38
+    x = peaks(x, [900], q=1.6, gain=0.6)
+    x = soften(lp(x, 3200, 1.2), -6.0, 4200)
+    t = np.arange(len(x)) / SR
+    x *= 0.92 + 0.08 * np.sin(2 * np.pi * 0.5 * t)
+    return room(x, 0.3, 0.12)
 
 
 def sirens():
-    sec = 4.0
+    # Built over two loop lengths and the second kept, so the reverb tail
+    # wraps round the loop point (no seam).
+    sec = 8.0
     t = tt(sec)
-    # Wail: slow up/down sweep (two cycles per loop).
-    f = 650 + 650 * (0.5 - 0.5 * np.cos(2 * np.pi * t / 2.0))
-    write("siren_wail", level(siren_tone(f, sec), -15))
-    # Yelp: fast sweep.
-    f = 700 + 700 * (0.5 - 0.5 * np.cos(2 * np.pi * t / 0.25))
-    write("siren_yelp", level(siren_tone(f, sec), -15))
-    # Air horn blast (one-shot).
+    half = int(4.0 * SR)
+    # Wail: slow up/down sweep (two cycles per loop), a narrower, lower
+    # range than before (560-1100 Hz, was 650-1300) and eased at the top so
+    # it doesn't hang on its shrillest note.
+    s = 0.5 - 0.5 * np.cos(2 * np.pi * t / 2.0)
+    f = 560 + 540 * s ** 1.25
+    write("siren_wail", level(siren_tone(f, sec)[half:], -19))
+    # Yelp: still the fast sweep that says "closing in", but slower (0.32 s
+    # a cycle, was 0.25), narrower and lower, so it chirps instead of
+    # drilling.
+    s = 0.5 - 0.5 * np.cos(2 * np.pi * t / (4.0 / 12))
+    f = 620 + 480 * s
+    write("siren_yelp", level(siren_tone(f, sec)[half:], -21))
+    # Air horn blast (one-shot): two reeds a fifth apart, rounded, not a
+    # square wave.
     t2 = tt(0.7)
-    ph = 2 * np.pi * 330 * t2
-    h = np.sign(np.sin(ph)) * 0.6 + np.sin(ph * 2.01) * 0.4 + np.sin(ph * 1.5) * 0.3
-    h = lp(h, 3000) * env(len(t2), 0.01, 0.6, 1.5)
-    write("horn", level(fade(h), -12))
+    x = np.zeros(len(t2))
+    for fr, g in [(311, 1.0), (466, 0.6)]:
+        ph = 2 * np.pi * fr * t2
+        x += g * (np.sin(ph) + 0.4 * np.sin(2 * ph) + 0.2 * np.sin(3 * ph) + 0.08 * np.sin(4 * ph))
+    h = soften(lp(x, 2400), -4.0) * env(len(t2), 0.02, 0.6, 1.5)
+    write("horn", level(fade(h, 0.01, 0.08), -15))
 
 
 def heli():
@@ -263,7 +302,8 @@ def crash(seed, heavy=True):
             if at + ln < n:
                 debris[at:at + ln] += hp(r.standard_normal(ln), 2500) * np.exp(-np.arange(ln) / (0.006 * SR)) * r.uniform(0.1, 0.5)
     x = thump * 1.4 + crunch * 1.0 + metal * 0.25 + debris
-    return level(fade(room(sat(x, 2.0), 0.3, 0.15), 0.0005, 0.1), -10 if heavy else -14)
+    x = soften(sat(x, 1.6), -4.0, 7000)
+    return level(fade(room(x, 0.3, 0.15), 0.0005, 0.1), -11 if heavy else -15)
 
 
 def impacts():
@@ -282,15 +322,16 @@ def impacts():
             k = np.arange(ln) / SR
             f = rng.uniform(3000, 9000)
             x[at:at + ln] += np.sin(2 * np.pi * f * k) * np.exp(-k / 0.01) * rng.uniform(0.2, 1)
-    x += hp(noise(n), 4000) * np.exp(-tt(sec) * 12) * 0.5
-    write("glass", level(fade(x), -15))
+    x += hp(noise(n), 4000) * np.exp(-tt(sec) * 14) * 0.35
+    write("glass", level(fade(soften(x, -6.0, 9000)), -20))
     # Metal scrape loop.
     sec = 3.0
     n = int(sec * SR)
-    s = bp(noise(n), 1500, 7000)
-    s = peaks(s, [2200, 3400, 5100], q=20, gain=10)
-    s *= 0.6 + 0.4 * np.abs(np.sin(2 * np.pi * 9 * tt(sec) + np.sin(2 * np.pi * 0.7 * tt(sec)) * 3))
-    write("scrape", level(loopify(s, 0.4), -17))
+    s = bp(noise(n), 900, 4500)
+    s = peaks(s, [1200, 1900, 2800], q=12, gain=4)
+    s += bp(noise(n), 250, 1200) * 0.5   # body: grind, not just a screech
+    s *= 0.7 + 0.3 * np.abs(np.sin(2 * np.pi * 9 * tt(sec) + np.sin(2 * np.pi * 0.7 * tt(sec)) * 3))
+    write("scrape", level(loopify(soften(s, -7.0, 4500), 0.4), -20))
     # Light prop hit (sign, cone, bin).
     t = tt(0.35)
     p = bp(noise(len(t)), 300, 3000) * np.exp(-t * 25) + np.sin(2 * np.pi * 180 * t) * np.exp(-t * 30)
@@ -545,6 +586,13 @@ def ui():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[2] == "soft":
+        # 2026-12-11 ear pass: only the sounds that were fatiguing.
+        sirens()
+        tyres()
+        impacts()
+        print("SOFT DONE")
+        sys.exit(0)
     if len(sys.argv) > 2 and sys.argv[2] == "ui":
         ui()
         print("UI DONE")

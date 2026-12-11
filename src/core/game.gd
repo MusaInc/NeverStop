@@ -14,7 +14,7 @@ extends Node3D
 ##   --time=<h> --weather=<w> --quality=0|1|2 --perf --touch --menu=<screen>
 ##   --save=<path>          scratch save file (never the player's)
 ##   --at=<x,z>             spawn on the lane nearest this point (captures)
-##   --mode=chase|sky|rooftops|lcs   game mode (LCS uses a separate online scene)
+##   --mode=chase|sky|tournament|lcs   game mode (LCS uses a separate online scene)
 ##   --clean                no HUD or touch controls (clean captures)
 ##   --cam=cinema           title showcase camera during play (captures)
 ##   --fullres              native 3D resolution, no dynamic scaling (captures)
@@ -71,13 +71,15 @@ var _time := 0.0
 var _quit_after := -1.0
 var _resumed_frame := -1
 var daily := {}
-## "chase" (the pursuit), or a battle arena: "sky" (Sky Arena, the floating
-## platform) / "rooftops" (Rooftop Rumble, the tower tops).
+## "chase" (the pursuit), "sky" (Sky Arena, the floating platform battle) or
+## "tournament" (Sky Tournament: 24 cars, three rounds above the clouds).
 var mode := "chase"
 var arena: Arena
 var _held := false			 # battle countdown running
 var _arenas := {}              # mode -> built Arena (kept, detached when unused)
-const MODE_NAMES := {"lcs": "Last Car Standing", "chase": "Pursuit", "sky": "Sky Arena", "rooftops": "Rooftop Rumble"}
+const MODE_NAMES := {"lcs": "Last Car Standing", "chase": "Pursuit", "sky": "Sky Arena", "tournament": "Sky Tournament"}
+var tourney: Tournament
+var tourney_hud: TourneyHud
 ## Off in headless runs (no window, spurious focus events); tests turn it on.
 var autopause := DisplayServer.get_name() != "headless"
 
@@ -197,6 +199,9 @@ func _ready() -> void:
 	ui.add_child(sfx)
 	hud = Hud.new()
 	ui.add_child(hud)
+	tourney_hud = TourneyHud.new()
+	tourney_hud.game = self
+	ui.add_child(tourney_hud)
 	touch = TouchDrive.new()
 	ui.add_child(touch)
 	touch.input = input
@@ -373,6 +378,8 @@ func _ready() -> void:
 ## A lane point near the chosen start spot with a long straight ahead,
 ## facing along it (so the first five seconds are a clean launch).
 func spawn_point() -> Transform3D:
+	if is_tournament():
+		return Transform3D(Basis(), _tourney_site() + Vector3.UP * Tournament.ALT)
 	if is_battle():
 		return _battle_arena().slots()[0]
 	var spot_id: String = args.get("start", SaveData.data.get("start", "downtown"))
@@ -480,10 +487,15 @@ func start_run() -> void:
 		bot.skill = 0.9
 		bot.use_handbrake = false
 		input.enabled = false
-	if is_battle():
+	if is_tournament():
+		_end_battle()
+		_begin_tournament()
+	elif is_battle():
+		_end_tournament()
 		_begin_battle()
 	else:
 		_end_battle()
+		_end_tournament()
 		civilians.enabled = true
 		if wrecks:
 			wrecks.clear()
@@ -497,7 +509,7 @@ func start_run() -> void:
 		if args.has("nopolice"):
 			director.active = false
 	score.begin()
-	if is_battle():
+	if is_battle() or is_tournament():
 		contracts.stop()
 		repairs.clear()
 		cash_drops.clear()
@@ -512,7 +524,7 @@ func start_run() -> void:
 		cash_drops.begin(int(args["seed"]) + 7 if args.has("seed") else -1)
 	drop_cash = 0
 	kit.reset()
-	hud.start_coach(not is_battle() and not SaveData.data.get("tutorial_done", false) and bot == null and not args.has("notutorial"))
+	hud.start_coach(not is_battle() and not is_tournament() and not SaveData.data.get("tutorial_done", false) and bot == null and not args.has("notutorial"))
 	_scenario(args.get("scenario", ""))
 	if args.has("view"):
 		# Captures: --view=x,y,z puts the lens at a fixed point looking at the car.
@@ -561,14 +573,18 @@ func start_mode(m: String) -> void:
 
 
 func is_battle() -> bool:
-	return mode == "sky" or mode == "rooftops"
+	return mode == "sky"
+
+
+func is_tournament() -> bool:
+	return mode == "tournament"
 
 
 ## The arena for the current mode, built on first use (a few ms) and kept.
 func _battle_arena() -> Arena:
 	if not _arenas.has(mode):
 		var t0 := Time.get_ticks_msec()
-		var a := Arena.new().build(layout, Arena.Kind.SKY if mode == "sky" else Arena.Kind.ROOFTOPS)
+		var a := Arena.new().build(layout, Arena.Kind.SKY)
 		a.knocked_out.connect(_on_knocked_out)
 		a.finished.connect(_on_battle_won)
 		a.crashed_down.connect(_on_crashed_down)
@@ -585,7 +601,6 @@ func _battle_arena() -> Arena:
 ## few of them with Workshop battle kit bolted on.
 func _begin_battle() -> void:
 	if arena:
-		arena.clear_roofs(world, false)
 		arena.cleanup()
 	arena = _battle_arena()
 	for a: Arena in _arenas.values():
@@ -634,14 +649,12 @@ func _begin_battle() -> void:
 			if v == player and fx:
 				fx.impact(player.global_position + Vector3.UP, Vector3.UP, 8.0, ArenaPowerups.COLS["shield"]))
 	world.build_all_near(arena.centre, 420.0)
-	arena.clear_roofs(world, true)
 	camera.set_target(player, true)
 	hud.arena = arena
 
 
 func _end_battle() -> void:
 	if arena:
-		arena.clear_roofs(world, false)
 		arena.cleanup()
 		if arena.get_parent():
 			remove_child(arena)
@@ -785,6 +798,141 @@ func _battle_over(won: bool, place: int) -> void:
 	state_changed.emit(state)
 
 
+# ------------------------------------------------------------------ Sky Tournament
+
+## Over the city centre, well above the cloud deck.
+func _tourney_site() -> Vector3:
+	return Vector3(CityLayout.CBD_CENTER.x, 0.0, CityLayout.CBD_CENTER.y)
+
+
+func _begin_tournament() -> void:
+	_end_tournament()
+	director.clear()
+	director.active = false
+	director.heat = 1
+	civilians.enabled = false
+	for c in civilians.cars:
+		civilians._park(c)
+	repairs.clear()
+	cash_drops.clear()
+	getaway.clear()
+	if wrecks:
+		wrecks.clear()
+	var auto := args.has("bot")
+	bot = null
+	input.enabled = false
+	tourney = Tournament.new()
+	tourney.cam = camera
+	tourney.atmosphere = atmosphere
+	add_child(tourney)
+	tourney.player_qualified.connect(_on_tourney_qualified)
+	tourney.player_eliminated.connect(_on_tourney_eliminated)
+	tourney.crowned.connect(_on_tourney_crowned)
+	tourney.knockout.connect(_on_tourney_ko)
+	tourney.finished.connect(_on_tourney_finished)
+	if args.has("tlog"):
+		tourney.logged.connect(func(e: Dictionary):
+			if e["type"] in ["fall"] and not args.has("tlog-all"):
+				return
+			var d := e.duplicate()
+			d.erase("field")
+			print("TLOG %s" % JSON.stringify(d)))
+	var sd := int(args["seed"]) if args.has("seed") else randi() % 1000000
+	tourney.fast = args.has("quick")
+	tourney.begin(player, car_id, sd, _tourney_site(), auto)
+	if args.has("round"):
+		# Tests / captures: --round=1|2 jumps ahead (the field cut at random).
+		tourney.debug_skip_to(int(args["round"]))
+	tourney_hud.bind(tourney)
+	hud.minimap.visible = false
+	camera.set_target(player, true)
+
+
+func _end_tournament() -> void:
+	if tourney == null:
+		return
+	tourney.cleanup()
+	tourney.queue_free()
+	tourney = null
+	tourney_hud.bind(null)
+	if hud and hud.minimap:
+		hud.minimap.visible = true
+	camera.chase()
+	civilians.enabled = true
+
+
+func _on_tourney_qualified(round_i: int, pos: int) -> void:
+	if state != State.PLAYING:
+		return
+	tourney_hud.stamp("QUALIFIED!", TourneyKit.LIME)
+	score.award("QUALIFIED #%d" % pos, 800.0 + 400.0 * round_i + maxf(0.0, 16.0 - pos) * 40.0, false)
+	hud.flash(TourneyKit.LIME, 0.3)
+	Settings.haptic(90, 0.9)
+	if audio:
+		audio.event_chime(1000)
+
+
+func _on_tourney_eliminated(_round_i: int, place: int) -> void:
+	if state != State.PLAYING:
+		return
+	tourney_hud.stamp("ELIMINATED", UiStyle.RED)
+	hud.flash(UiStyle.RED, 0.5)
+	camera.shake(0.4)
+	Settings.haptic(140, 1.0)
+	if audio:
+		audio.ui_stamp()
+	print("TOURNEY eliminated: place %d" % place)
+
+
+func _on_tourney_crowned(_c: Car, is_player: bool) -> void:
+	if state != State.PLAYING:
+		return
+	tourney_hud.stamp("CHAMPION!" if is_player else "CROWNED", TourneyKit.LEMON if is_player else UiStyle.WHITE)
+	if is_player:
+		score.award("SKY CHAMPION", 5000.0, false)
+		Settings.haptic(160, 1.0)
+	if audio:
+		audio.ui_stamp()
+
+
+func _on_tourney_ko(_victim: Car, by: Car) -> void:
+	if by == player and state == State.PLAYING:
+		score.award("KNOCKOUT", 600.0)
+		hud.flash(UiStyle.RED, 0.25)
+		camera.shake(0.3)
+		_time_fx(0.3, 500.0, 0.4)
+		Settings.haptic(110, 1.0)
+
+
+func _on_tourney_finished(res: Dictionary) -> void:
+	if state != State.PLAYING:
+		return
+	state = State.BUSTED
+	input.enabled = false
+	score.running = false
+	touch.visible = false
+	last_result = score.summary()
+	last_result["tournament"] = res
+	last_result["won"] = res["won"]
+	last_result["place"] = res["place"]
+	last_result["knockouts"] = res["knockouts"]
+	last_result["car"] = car_id
+	last_result["currency"] = int(score.score / 40.0) + int(res["cash"])
+	SaveData.add_cash(int(last_result["currency"]))
+	last_result["records"] = res["records"]
+	last_result["xp_before"] = int(SaveData.data.get("xp", 0))
+	last_result["ranks"] = Progression.add_xp(SaveData, int(last_result["score"]))
+	last_result["challenges"] = []
+	SaveData.save()
+	print("TOURNEY over: place %d, rounds %d, champion %s, falls %d, ko %d, cash %d" % [res["place"], res["rounds"],
+		res["champion"], res["falls"], res["knockouts"], last_result["currency"]])
+	hud.visible = false
+	tourney_hud.visible = false
+	state_changed.emit(state)
+	if menus:
+		menus.show_results(last_result)
+
+
 ## Garage: switch the car used for the next chase (and the attract drive).
 func select_car(id: String) -> void:
 	car_id = id
@@ -853,6 +1001,7 @@ func _scenario(name: String) -> void:
 func enter_menu() -> void:
 	state = State.MENU
 	_end_battle()
+	_end_tournament()
 	mode = "chase"
 	civilians.enabled = true
 	director.clear()
@@ -910,6 +1059,7 @@ func quit_to_menu() -> void:
 	get_tree().paused = false
 	Engine.time_scale = 1.0
 	_end_battle()
+	_end_tournament()
 	mode = "chase"
 	spawn_player(car_id)
 	if wrecks:
@@ -1054,6 +1204,9 @@ func _ram(strength: float, at: Vector3, n: Vector3, oc: Car) -> bool:
 	if arena and arena.running:
 		oc.last_hit_by = player
 		oc.set_meta("hit_t", arena.time)
+	if tourney:
+		oc.last_hit_by = player
+		oc.set_meta("hit_t", tourney.clock)
 	return true
 
 
@@ -1219,6 +1372,10 @@ func _physics_process(dt: float) -> void:
 			list.append_array(wrecks.cars())
 		if arena:
 			list.append_array(arena.alive)
+		if tourney:
+			for rc: Tournament.Racer in tourney.racers:
+				if rc.car != player and not rc.parked and rc.state != "out":
+					list.append(rc.car)
 		fx.cars = list
 		props.cars = list
 	if args.has("trace") and Engine.get_physics_frames() % 30 == 0:
@@ -1250,7 +1407,10 @@ func _physics_process(dt: float) -> void:
 			if not args.has("view"):
 				camera.chase()
 				camera.set_target(player, false)
-	if state == State.PLAYING and arena:
+	if tourney:
+		# The tournament hands the wheel over (and back) and recovers the car.
+		input.enabled = state == State.PLAYING and tourney.player_driving()
+	elif state == State.PLAYING and arena:
 		# Battles: no lanes to snap to, just back on the wheels where it is.
 		if player.upside_time > 2.0 or Input.is_action_just_pressed("recover"):
 			if arena.on_surface(player.global_position, 0.0):

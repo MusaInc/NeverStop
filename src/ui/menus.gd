@@ -23,6 +23,7 @@ var _garage_info: Control
 var _garage_dots: Dots
 var _garage_cta: HBoxContainer
 var _garage_tab := "performance"
+var _garage_dir := 0   # which way the car list just moved (the showroom slides)
 var _cash_labels: Array = []
 var _back_to := "title"
 var _toast: Label
@@ -31,6 +32,7 @@ var _back_to_about := "title"
 var _mode_sel := "chase"         # title: the mode PLAY starts
 var _mode_cards: Array = []
 var _play_sub: Label
+var _mode_detail: ModeDetail
 var _daily_shown := false
 var _curtain: Wipe               # slanted wipe between menu and chase
 var _curtain_busy := false
@@ -50,7 +52,7 @@ func setup(p_game: Node) -> void:
 	mouse_filter = MOUSE_FILTER_IGNORE
 	_theme = _make_theme()
 	theme = _theme
-	for n in ["title", "garage", "maps", "records", "settings", "pause", "results", "help", "about"]:
+	for n in ["title", "garage", "maps", "records", "settings", "pause", "results", "help", "about", "profile"]:
 		var c := Control.new()
 		c.name = n
 		c.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -174,6 +176,7 @@ func show_screen(name: String) -> void:
 		"pause": _build_pause()
 		"help": _build_help()
 		"about": _build_about()
+		"profile": _build_profile()
 	c.visible = true
 	_focus_first.call_deferred(c)
 
@@ -320,9 +323,14 @@ func _build_title() -> void:
 	col.add_child(sp1)
 
 	# --- the logo (the supplied artwork, its light sweeping across now and then)
-	var logo := LogoArt.make("logo", 440.0)
+	var logo := LogoArt.make("logo", 340.0)
 	col.add_child(logo)
 	blocks.append(logo)
+	# The 2026-12-11 artwork is the NS mark alone: the name goes under it in
+	# the logo's wide italic, as the old lock-up's "NEVER STOP" line did.
+	var name_l := _label("N E V E R   S T O P", 15, UiStyle.SILVER, "wide")
+	col.add_child(name_l)
+	blocks.append(name_l)
 	var g1 := Control.new()
 	g1.custom_minimum_size.y = 16
 	col.add_child(g1)
@@ -333,7 +341,7 @@ func _build_title() -> void:
 	col.add_child(cards)
 	blocks.append(cards)
 	_mode_cards.clear()
-	for mid in ["chase", "sky", "rooftops"]:
+	for mid in ["chase", "sky", "tournament"]:
 		var card := ModeCard.make(self, mid, _mode_stat(mid))
 		card.name = "mode_" + mid
 		card.selected = mid == _mode_sel
@@ -343,8 +351,14 @@ func _build_title() -> void:
 			_select_mode(mid))
 		cards.add_child(card)
 		_mode_cards.append(card)
+	_mode_detail = ModeDetail.new()
+	_mode_detail.custom_minimum_size = Vector2(600, 46)
+	_mode_detail.mouse_filter = MOUSE_FILTER_IGNORE
+	col.add_child(_mode_detail)
+	blocks.append(_mode_detail)
+	_mode_detail.show_mode(_mode_sel)
 	var g2 := Control.new()
-	g2.custom_minimum_size.y = 12
+	g2.custom_minimum_size.y = 6
 	col.add_child(g2)
 
 	# --- PLAY + what it starts
@@ -497,6 +511,12 @@ func _mode_stat(mid: String) -> String:
 	if mid == "chase":
 		var best := int(d.get("best_score", 0))
 		return "Best %s" % UiStyle.thousands(best) if best > 0 else "Survive the heat"
+	if mid == "tournament":
+		var tp: Dictionary = d.get("tourney", {})
+		if int(tp.get("played", 0)) == 0:
+			return "24 cars · 3 rounds"
+		return "%d crown%s · LVL %d" % [int(tp.get("wins", 0)), "" if int(tp.get("wins", 0)) == 1 else "s",
+			TourneyRoster.level_for(int(tp.get("xp", 0)))]
 	var r: Dictionary = d.get("battles", {}).get(mid, {})
 	if r.is_empty() or int(r.get("played", 0)) == 0:
 		return "Last car standing"
@@ -509,6 +529,8 @@ func _select_mode(mid: String) -> void:
 		if is_instance_valid(card):
 			card.selected = card.mode == mid
 			card.queue_redraw()
+	if _mode_detail and is_instance_valid(_mode_detail):
+		_mode_detail.show_mode(mid)
 	_update_play_sub()
 	Settings.haptic(15, 0.3)
 
@@ -520,6 +542,8 @@ func _update_play_sub() -> void:
 	var bits := [str(game.MODE_NAMES[_mode_sel]), car]
 	if _mode_sel == "chase":
 		bits.append(str(Progression.STARTS.get(SaveData.data["start"], Progression.STARTS["downtown"])["name"]))
+	elif _mode_sel == "tournament":
+		bits.append("24 drivers, 3 rounds")
 	else:
 		bits.append("10 cars, no police")
 	_play_sub.text = "  ".join(["", "  /  ".join(bits).to_upper()])
@@ -639,10 +663,10 @@ func _build_maps() -> void:
 	right.size_flags_horizontal = SIZE_EXPAND_FILL
 	cols.add_child(right)
 	right.add_child(_section("Battle arenas"))
-	for mid in ["sky", "rooftops"]:
+	for mid in ["sky", "tournament"]:
 		var key2: String = mid
 		var b2 := MapRow.make(str(game.MODE_NAMES[mid]), {"sky": "A floating ring above the bay. Ten cars, one survivor.",
-			"rooftops": "Rooftops downtown. Shove them off the edge."}[mid], _mode_stat(mid), _mode_sel == mid, false)
+			"tournament": "24 cars above the clouds. Race, survive, take the crown."}[mid], _mode_stat(mid), _mode_sel == mid, false)
 		b2.name = "map_" + mid
 		b2.pressed.connect(func():
 			if game.has_method("ui_click"):
@@ -650,6 +674,11 @@ func _build_maps() -> void:
 			_mode_sel = key2
 			show_screen("maps"))
 		right.add_child(b2)
+	var prof_b := _btn("Driver profile", func(): _back_to = "maps"; show_screen("profile"), false, 15)
+	prof_b.name = "Profile"
+	prof_b.custom_minimum_size = Vector2(220, 44)
+	prof_b.size_flags_horizontal = SIZE_SHRINK_BEGIN
+	right.add_child(prof_b)
 	var gap := Control.new()
 	gap.size_flags_vertical = SIZE_EXPAND_FILL
 	right.add_child(gap)
@@ -948,13 +977,15 @@ class Glyph:
 				ci.draw_line(Vector2(c.x - r * 0.4, c.y + r * 0.35), Vector2(c.x - r * 0.4, c.y + r * 0.62), UiStyle.RED, w)
 				ci.draw_line(Vector2(c.x + r * 0.4, c.y + r * 0.35), Vector2(c.x + r * 0.4, c.y + r * 0.62), UiStyle.RED, w)
 				ci.draw_rect(Rect2(c.x - s * 0.1, c.y - s * 0.2, s * 0.2, s * 0.1), col)
-			"rooftops":
-				var b := c.y + s * 0.5
-				for tw in [[-0.42, 0.55], [-0.06, 0.95], [0.3, 0.7]]:
-					var x: float = c.x + s * float(tw[0])
-					var hh: float = s * float(tw[1])
-					ci.draw_rect(Rect2(x, b - hh, s * 0.2, hh), col, false, w)
-				ci.draw_line(Vector2(c.x - s * 0.22, b - s * 0.5), Vector2(c.x - s * 0.06, b - s * 0.6), UiStyle.RED, w)
+			"tournament":
+				# A crown: three points over a band, the middle jewel red.
+				var by := c.y + s * 0.3
+				var crown := PackedVector2Array([Vector2(c.x - s * 0.46, by), Vector2(c.x - s * 0.5, c.y - s * 0.3),
+					Vector2(c.x - s * 0.2, c.y), Vector2(c.x, c.y - s * 0.44), Vector2(c.x + s * 0.2, c.y),
+					Vector2(c.x + s * 0.5, c.y - s * 0.3), Vector2(c.x + s * 0.46, by), Vector2(c.x - s * 0.46, by)])
+				ci.draw_polyline(crown, col, w)
+				ci.draw_circle(Vector2(c.x, c.y - s * 0.44), s * 0.08, UiStyle.RED)
+				ci.draw_line(Vector2(c.x - s * 0.44, by + s * 0.14), Vector2(c.x + s * 0.44, by + s * 0.14), col, w)
 			"garage":
 				var y := c.y + s * 0.12
 				var body := PackedVector2Array([Vector2(c.x - s * 0.5, y), Vector2(c.x - s * 0.5, y - s * 0.18),
@@ -1032,14 +1063,25 @@ class GlyphButton:
 		Glyph.draw(self, glyph, at, s, UiStyle.WHITE if (is_hovered() or has_focus()) else UiStyle.SILVER)
 
 
-## A game mode on the title: a slanted plate with icon, name and your record.
+## A game mode on the title: a slanted card cut from a real frame of that
+## mode (assets/ui/modes/<mode>.jpg, slowly panning), its own motion on top
+## (Pursuit: a light bar strobing across the top; Sky Arena: cloud drifting
+## past; Sky Tournament: confetti), then the icon, name and your record. The
+## selected card widens and lights up; the others dim back.
 class ModeCard:
 	extends Button
-	const NAMES := {"chase": "Pursuit", "sky": "Sky Arena", "rooftops": "Rooftop Rumble"}
+	const NAMES := {"chase": "Pursuit", "sky": "Sky Arena", "tournament": "Sky Tournament"}
+	const W_SEL := 252.0
+	const W_OFF := 172.0
+	const H := 132.0
+	const LEAN := 0.16
 	var mode := "chase"
 	var stat := ""
 	var selected := false
+	var art: Texture2D
 	var _sel_k := 0.0
+	var _t := 0.0
+	var _seed := 0.0
 	static func make(_menus: Control, m: String, p_stat: String) -> ModeCard:
 		var b := ModeCard.new()
 		b.mode = m
@@ -1047,31 +1089,137 @@ class ModeCard:
 		b.text = ""
 		b.flat = true
 		b.focus_mode = Control.FOCUS_ALL
-		b.custom_minimum_size = Vector2(162, 64)
+		b.custom_minimum_size = Vector2(W_OFF, H)
 		b.tooltip_text = NAMES[m]
+		var path := "res://assets/ui/modes/%s.jpg" % m
+		if ResourceLoader.exists(path):
+			b.art = load(path)
+		b._seed = float(m.hash() % 1000) * 0.01
 		return b
 	func _process(dt: float) -> void:
+		_t += dt
 		var want := 1.0 if selected else 0.0
-		if absf(_sel_k - want) > 0.001 or (mode == "chase" and is_visible_in_tree()):
-			_sel_k = move_toward(_sel_k, want, dt * 6.0)
+		var k := move_toward(_sel_k, want, dt * (99.0 if Settings.reduce_motion else 4.5))
+		_sel_k = k
+		var e := k * k * (3.0 - 2.0 * k)
+		custom_minimum_size.x = lerpf(W_OFF, W_SEL, e)
+		if is_visible_in_tree():
 			queue_redraw()
+	func _poly(r: Rect2) -> PackedVector2Array:
+		var lean := r.size.y * LEAN
+		return PackedVector2Array([Vector2(r.position.x + lean, r.position.y), Vector2(r.end.x, r.position.y),
+			Vector2(r.end.x - lean, r.end.y), Vector2(r.position.x, r.end.y)])
 	func _draw() -> void:
 		var r := Rect2(Vector2.ZERO, size)
-		var bg := Color(UiStyle.GRAPHITE, 0.74).lerp(Color(UiStyle.STEEL, 0.94), _sel_k)
-		if is_hovered():
-			bg = bg.lightened(0.07)
-		UiStyle.slant(self, r, bg, 0.2)
-		# Selected: a red bar fills in along the bottom edge.
-		if _sel_k > 0.0:
-			var lean := size.y * 0.2
-			draw_colored_polygon(PackedVector2Array([Vector2(0, size.y - 4), Vector2((size.x - lean) * _sel_k + 0.8 * lean * 0.2, size.y - 4),
-				Vector2((size.x - lean) * _sel_k, size.y), Vector2(0, size.y)]), UiStyle.RED)
+		var pts := _poly(r)
+		var e := _sel_k * _sel_k * (3.0 - 2.0 * _sel_k)
+		var still := Settings.reduce_motion
+		# --- the frame, cover-cropped, drifting slowly (faster when chosen)
+		if art:
+			var ts := art.get_size()
+			var cover := maxf(size.x / ts.x, size.y / ts.y) * 1.18
+			var vis := size / (ts * cover)          # visible part of the image (0..1)
+			var pan := 0.0 if still else _t * (0.012 + 0.02 * e) + _seed
+			var ox := (1.0 - vis.x) * (0.5 + 0.5 * sin(pan))
+			var oy := (1.0 - vis.y) * (0.5 + 0.35 * cos(pan * 0.7))
+			var uvs := PackedVector2Array()
+			for p in pts:
+				uvs.append(Vector2(ox + p.x / size.x * vis.x, oy + p.y / size.y * vis.y))
+			var lum := lerpf(0.42, 1.0, e)
+			if is_hovered() or has_focus():
+				lum = minf(1.0, lum + 0.12)
+			draw_colored_polygon(pts, Color(lum, lum, lum * 1.04), uvs, art)
+		else:
+			draw_colored_polygon(pts, Color(UiStyle.STEEL, 0.95))
+		# --- each mode's own motion
+		match mode:
+			"chase":
+				# A light bar strobing along the top edge: red, then blue.
+				var ph := fmod(_t * 2.6, 2.0) if not still else 0.0
+				var on_red := ph < 1.0
+				var a := (0.55 + 0.45 * sin(_t * 26.0)) * (0.35 + 0.65 * e)
+				var half := size.x * 0.5
+				var x0 := 0.0 if on_red else half
+				var col := UiStyle.RED_HOT if on_red else UiStyle.BLUE
+				for k in 6:
+					var hgt := size.y * (0.12 + k * 0.05)
+					draw_colored_polygon(_clip_top(x0, half, hgt), Color(col, a * 0.09))
+			"sky":
+				# Cloud wisps drifting past low on the card.
+				for k in 4:
+					var sp := 14.0 + k * 9.0
+					var x := fmod((0.0 if still else _t) * sp + k * 97.0 + _seed * 40.0, size.x + 160.0) - 80.0
+					var y := size.y * (0.52 + 0.09 * k)
+					var rw := 70.0 + k * 22.0
+					for q in 3:
+						draw_circle(Vector2(x + q * rw * 0.3, y + absf(q - 1) * 6.0), rw * (0.28 - absf(q - 1) * 0.07),
+							Color(1, 1, 1, (0.05 + 0.05 * e)))
+			"tournament":
+				# Confetti in the stage colours, tumbling down.
+				var cols := [TourneyKit.LEMON, TourneyKit.LIME, Color("#FF5FA2"), Color("#38C8FF"), UiStyle.WHITE]
+				for k in 16:
+					var fx := fposmod(sin(k * 12.9898 + _seed) * 43758.5453, 1.0)
+					var fall := fposmod((0.0 if still else _t) * (0.12 + 0.05 * fposmod(k * 0.37, 1.0)) + fx * 3.1, 1.0)
+					var p := Vector2(fx * size.x + 8.0 * sin(_t * 2.0 + k), fall * size.y * 0.8)
+					var ang := _t * 3.0 + k
+					draw_set_transform(p, ang, Vector2.ONE)
+					draw_rect(Rect2(-3, -1.5, 6, 3), Color(cols[k % cols.size()], 0.35 + 0.55 * e))
+				draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		# --- a dark foot for the type
+		var foot := PackedVector2Array([Vector2(r.position.x + size.y * LEAN * 0.45, size.y * 0.45), Vector2(size.x - size.y * LEAN * 0.45, size.y * 0.45),
+			Vector2(size.x - size.y * LEAN, size.y), Vector2(0, size.y)])
+		draw_polygon(foot, PackedColorArray([Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0, 0, 0, 0.88), Color(0, 0, 0, 0.88)]))
+		# --- selection: outline + a red bar filling along the bottom
+		if e > 0.0:
+			var lean := size.y * LEAN
+			draw_colored_polygon(PackedVector2Array([Vector2(0, size.y - 5), Vector2((size.x - lean) * e + lean * 0.04, size.y - 5),
+				Vector2((size.x - lean) * e, size.y), Vector2(0, size.y)]), UiStyle.RED)
+			UiStyle.slant_outline(self, r, Color(UiStyle.WHITE, 0.55 * e), 1.5, LEAN)
 		if has_focus():
-			UiStyle.slant_outline(self, r, Color(UiStyle.WHITE, 0.85), 2.0, 0.2)
-		var t := Time.get_ticks_msec() / 1000.0
-		Glyph.draw(self, mode, Vector2(32, 25), 22.0, UiStyle.WHITE if selected else UiStyle.TITANIUM, t)
-		UiStyle.text(self, Vector2(56, 30), NAMES[mode].to_upper(), 15, UiStyle.WHITE if selected else UiStyle.SILVER, "display")
-		UiStyle.text(self, Vector2(56, 50), stat.to_upper(), 11, UiStyle.DIM, "caps")
+			UiStyle.slant_outline(self, r.grow(2.0), Color(UiStyle.WHITE, 0.9), 2.0, LEAN)
+		Glyph.draw(self, mode, Vector2(24, size.y - 50), 20.0, UiStyle.WHITE if selected else UiStyle.TITANIUM, _t)
+		UiStyle.text(self, Vector2(16, size.y - 22), NAMES[mode].to_upper(), 16 if e > 0.5 else 14,
+			UiStyle.WHITE if selected else UiStyle.SILVER, "display")
+		UiStyle.text(self, Vector2(16, size.y - 8), stat.to_upper(), 10, UiStyle.DIM, "caps")
+	## The top band of the card from x0 to x0+w, `h` deep (inside the slant).
+	func _clip_top(x0: float, w: float, h: float) -> PackedVector2Array:
+		var lean := size.y * LEAN
+		var l := maxf(x0, lean * (1.0 - h / size.y))
+		var rr := minf(x0 + w, size.x - lean * h / size.y)
+		return PackedVector2Array([Vector2(maxf(x0, lean), 0), Vector2(minf(x0 + w, size.x), 0), Vector2(rr, h), Vector2(l, h)])
+
+
+## Under the cards: what the chosen mode asks of you and what it pays,
+## sliding in fresh each time the choice changes.
+class ModeDetail:
+	extends Control
+	const INFO := {
+		"chase": ["Outrun the police for as long as you can. The heat keeps climbing.", "Cash for every point  ·  Contracts  ·  XP"],
+		"sky": ["Shove nine rivals off a shrinking disc above the clouds.", "Win bonus 2,500  ·  Cash per KO  ·  XP"],
+		"tournament": ["24 drivers. Race, survive, then win the final for the crown.", "Up to $2,400  ·  Tournament levels  ·  XP"],
+	}
+	var mode := ""
+	var _t := 1.0
+	func show_mode(m: String) -> void:
+		if m == mode:
+			return
+		mode = m
+		_t = 1.0 if Settings.reduce_motion else 0.0
+	func _process(dt: float) -> void:
+		if _t < 1.0:
+			_t = minf(1.0, _t + dt * 3.2)
+			queue_redraw()
+	func _draw() -> void:
+		if not INFO.has(mode):
+			return
+		var e := 1.0 - pow(1.0 - _t, 3.0)
+		var dx := -24.0 * (1.0 - e)
+		var a := e
+		UiStyle.slash(self, Vector2(4 + dx, 4), 5.0, 15.0, Color(UiStyle.RED, a))
+		UiStyle.text(self, Vector2(18 + dx, 16), "OBJECTIVE", 10, Color(UiStyle.RED_HOT, a), "caps")
+		UiStyle.text(self, Vector2(98 + dx, 16), str(INFO[mode][0]), 13, Color(UiStyle.WHITE, a), "semibold", HORIZONTAL_ALIGNMENT_LEFT, size.x - 100.0)
+		UiStyle.text(self, Vector2(18 + dx * 1.4, 36), "REWARDS", 10, Color(UiStyle.RED_HOT, a), "caps")
+		UiStyle.text(self, Vector2(98 + dx * 1.4, 36), str(INFO[mode][1]).to_upper(), 11, Color(UiStyle.SILVER, a), "caps")
 
 
 # ---------------------------------------------------------------- pause
@@ -1195,7 +1343,8 @@ func show_results(r: Dictionary) -> void:
 	v.add_theme_constant_override("separation", 4)
 	v.custom_minimum_size.x = 480
 	h.add_child(v)
-	var battle := r.has("battle")
+	var tourn: Dictionary = r.get("tournament", {})
+	var battle := r.has("battle") or not tourn.is_empty()
 	_results_rows.clear()
 	_count_t = 0.0
 	_tick_at = -1.0
@@ -1204,7 +1353,23 @@ func show_results(r: Dictionary) -> void:
 	var head := Headline.new()
 	head.custom_minimum_size = Vector2(480, 92)
 	v.add_child(head)
-	if battle:
+	if not tourn.is_empty():
+		var tw: bool = tourn["won"]
+		var tp := int(tourn["place"])
+		head.text = "Champion" if tw else ("Finalist" if int(tourn["rounds"]) >= 2 else "Eliminated")
+		head.col = TourneyKit.LEMON if tw else (UiStyle.WHITE if int(tourn["rounds"]) >= 2 else UiStyle.RED)
+		head.sub = "SKY TOURNAMENT  ·  " + ("YOU TOOK THE CROWN" if tw else "OUT IN %s  ·  CROWN: %s" % [str(tourn["round_name"]), str(tourn["champion"]).to_upper()])
+		var lv0 := int(tourn["level_before"])
+		var lv1 := int(tourn["level"])
+		rows = [
+			["Finished", func(_k): return "%d%s of %d" % [tp, _ordinal(tp), TourneyRoster.SIZE]],
+			["Rounds cleared", func(k): return "%d / 3" % int(round(int(tourn["reached"]) * k))],
+			["Knockouts", func(k): return str(int(tourn["knockouts"] * k))],
+			["Falls", func(k): return str(int(tourn["falls"] * k))],
+			["Tournament XP", func(k): return "+%s" % UiStyle.thousands(int(tourn["tourney_xp"] * k))],
+			["Driver level", func(_k): return ("%d  ›  %d" % [lv0, lv1]) if lv1 > lv0 else str(lv1)],
+		]
+	elif battle:
 		var won: bool = r["won"]
 		head.text = "Champion" if won else "Knocked out"
 		head.col = UiStyle.WHITE if won else UiStyle.RED
@@ -1270,7 +1435,11 @@ func show_results(r: Dictionary) -> void:
 	bank.add_child(_label("BANK", 12, UiStyle.DIM, "caps"))
 	bank.add_child(_cash_label(15))
 	right.add_child(bank)
-	var names := {"best_place": "BEST FINISH", "best_ko": "MOST KNOCKOUTS", "best_score": "NEW BEST SCORE", "best_time": "LONGEST CHASE", "best_heat": "HIGHEST HEAT",
+	if int(tourn.get("level", 0)) > int(tourn.get("level_before", 0)):
+		var lt := Tag.make("DRIVER LEVEL %d" % int(tourn["level"]), TourneyKit.LEMON)
+		right.add_child(lt)
+		UiStyle.enter(lt, 1.4, Vector2(40, 0), 0.3)
+	var names := {"best_round": "FURTHEST YET", "best_place": "BEST FINISH", "best_ko": "MOST KNOCKOUTS", "best_score": "NEW BEST SCORE", "best_time": "LONGEST CHASE", "best_heat": "HIGHEST HEAT",
 		"best_wrecked": "MOST COPS WRECKED", "best_near_misses": "MOST NEAR MISSES", "best_distance": "FURTHEST DRIVE"}
 	var j := 0
 	for rec in r.get("records", []):
@@ -1449,6 +1618,164 @@ func _build_about() -> void:
 	_intro([head, body] as Array[Control])
 
 
+# ---------------------------------------------------------------- driver profile
+## Sky Tournament identity: name, badge, colour; level and stats.
+func _build_profile() -> void:
+	var c: Control = screens["profile"]
+	_backdrop(c)
+	_shade(c, true, 0.95)
+	var m := _margin(c, 46, 22, 46, 20)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 12)
+	m.add_child(v)
+	var prof := TourneyRoster.player_profile(SaveData)
+	var head := _header(v, "Driver Profile", "Sky Tournament")
+	var body := HBoxContainer.new()
+	body.add_theme_constant_override("separation", 40)
+	body.size_flags_vertical = SIZE_EXPAND_FILL
+	v.add_child(body)
+	var left := VBoxContainer.new()
+	left.add_theme_constant_override("separation", 10)
+	left.custom_minimum_size.x = 430
+	body.add_child(left)
+	var card := DriverCard.new()
+	card.prof = prof
+	card.custom_minimum_size = Vector2(430, 112)
+	left.add_child(card)
+	left.add_child(_section("Name"))
+	var nrow := HBoxContainer.new()
+	nrow.add_theme_constant_override("separation", 8)
+	left.add_child(nrow)
+	var le := LineEdit.new()
+	le.text = str(prof["name"])
+	le.max_length = 16
+	le.custom_minimum_size = Vector2(250, 46)
+	le.add_theme_font_override("font", UiStyle.font("semibold"))
+	le.add_theme_font_size_override("font_size", 20)
+	le.name = "NameEdit"
+	var commit := func(_t := ""):
+		var cn := TourneyRoster.clean_name(le.text)
+		if cn == "":
+			toast("3 to 16 letters, numbers, _ or -")
+			le.text = str(prof["name"])
+			return
+		prof["name"] = cn
+		le.text = cn
+		SaveData.save()
+		card.queue_redraw()
+	le.text_submitted.connect(commit)
+	le.focus_exited.connect(commit)
+	nrow.add_child(le)
+	var rnd := _btn("Random", func():
+		var r := RandomNumberGenerator.new()
+		r.randomize()
+		le.text = TourneyRoster.make_name(r, {})
+		commit.call(), false, 14)
+	rnd.custom_minimum_size = Vector2(110, 46)
+	nrow.add_child(rnd)
+	left.add_child(_section("Badge"))
+	var bg := GridContainer.new()
+	bg.columns = 6
+	bg.add_theme_constant_override("h_separation", 6)
+	bg.add_theme_constant_override("v_separation", 6)
+	left.add_child(bg)
+	for b in TourneyRoster.BADGES:
+		var bb := SwatchButton.new()
+		bb.badge = b
+		bb.col = TourneyRoster.COLOURS[int(prof.get("colour", 0)) % TourneyRoster.COLOURS.size()]
+		bb.on = str(prof.get("badge", "")) == b
+		bb.custom_minimum_size = Vector2(56, 44)
+		bb.pressed.connect(func():
+			game.ui_click()
+			prof["badge"] = b
+			SaveData.save()
+			for o in bg.get_children():
+				o.on = o.badge == b
+				o.queue_redraw()
+			card.queue_redraw())
+		bg.add_child(bb)
+	left.add_child(_section("Colour"))
+	var cg := HBoxContainer.new()
+	cg.add_theme_constant_override("separation", 6)
+	left.add_child(cg)
+	for i in TourneyRoster.COLOURS.size():
+		var cb := SwatchButton.new()
+		cb.col = TourneyRoster.COLOURS[i]
+		cb.on = int(prof.get("colour", 0)) == i
+		cb.custom_minimum_size = Vector2(44, 40)
+		cb.pressed.connect(func():
+			game.ui_click()
+			prof["colour"] = i
+			SaveData.save()
+			for o in cg.get_children():
+				o.on = o.col == TourneyRoster.COLOURS[i]
+				o.queue_redraw()
+			for o in bg.get_children():
+				o.col = TourneyRoster.COLOURS[i]
+				o.queue_redraw()
+			card.queue_redraw())
+		cg.add_child(cb)
+	var right := VBoxContainer.new()
+	right.add_theme_constant_override("separation", 4)
+	right.size_flags_horizontal = SIZE_EXPAND_FILL
+	body.add_child(right)
+	right.add_child(_section("Stats"))
+	var played := int(prof.get("played", 0))
+	var bp := int(prof.get("best_place", 0))
+	for pair in [["Tournaments", str(played)], ["Crowns", str(int(prof.get("wins", 0)))],
+			["Finals reached", str(int(prof.get("finals", 0)))],
+			["Rounds qualified", str(int(prof.get("qualified", 0)))],
+			["Best finish", ("%d%s" % [bp, _ordinal(bp)]) if bp > 0 else "–"],
+			["Knockouts", str(int(prof.get("knockouts", 0)))], ["Falls", str(int(prof.get("falls", 0)))],
+			["Win rate", ("%d%%" % int(round(100.0 * int(prof.get("wins", 0)) / played))) if played > 0 else "–"]]:
+		right.add_child(_row(pair[0], pair[1]))
+	_intro([head, body] as Array[Control])
+
+
+## The player's name plate: badge, name, level and progress to the next.
+class DriverCard:
+	extends Control
+	var prof: Dictionary
+	func _draw() -> void:
+		var col: Color = TourneyRoster.COLOURS[int(prof.get("colour", 0)) % TourneyRoster.COLOURS.size()]
+		var r := Rect2(Vector2.ZERO, size)
+		UiStyle.slant(self, r, Color(UiStyle.BLACK, 0.8), 0.12)
+		UiStyle.slant(self, Rect2(r.position, Vector2(7, r.size.y)), col, 0.12)
+		var cc := Vector2(62, size.y * 0.5)
+		draw_circle(cc, 38.0, col)
+		draw_circle(cc, 32.0, Color(0.04, 0.04, 0.08))
+		TourneyHud.draw_badge(self, cc, 20.0, str(prof.get("badge", "bolt")), col.lightened(0.3))
+		UiStyle.text(self, Vector2(118, 44), str(prof.get("name", "")), 30, UiStyle.WHITE, "display")
+		var xp := int(prof.get("xp", 0))
+		var lv := TourneyRoster.level_for(xp)
+		var pg := TourneyRoster.level_progress(xp)
+		UiStyle.text(self, Vector2(118, 70), "LEVEL %d" % lv, 14, col.lightened(0.25), "caps")
+		var bw := size.x - 140.0
+		draw_rect(Rect2(118, 82, bw, 6), Color(1, 1, 1, 0.12))
+		draw_rect(Rect2(118, 82, bw * float(pg.x) / maxf(pg.y, 1), 6), col)
+		UiStyle.text(self, Vector2(118, 102), "%s / %s XP" % [UiStyle.thousands(pg.x), UiStyle.thousands(pg.y)], 11, UiStyle.DIM, "caps")
+
+
+## A colour swatch (or, with a badge, a badge glyph on that colour).
+class SwatchButton:
+	extends Button
+	var col := Color.WHITE
+	var badge := ""
+	var on := false
+	func _init() -> void:
+		flat = true
+		focus_mode = Control.FOCUS_ALL
+	func _draw() -> void:
+		var r := Rect2(Vector2.ZERO, size)
+		UiStyle.slant(self, r, Color(UiStyle.STEEL, 0.9) if on else Color(UiStyle.GRAPHITE, 0.8), 0.2)
+		if badge == "":
+			UiStyle.slant(self, r.grow(-5), col, 0.2)
+		else:
+			TourneyHud.draw_badge(self, size * 0.5, 13.0, badge, col if on else UiStyle.SILVER)
+		if on or has_focus():
+			UiStyle.slant_outline(self, r, UiStyle.WHITE if on else Color(1, 1, 1, 0.5), 2.0, 0.2)
+
+
 # ---------------------------------------------------------------- how to play
 func _build_help() -> void:
 	var c: Control = screens["help"]
@@ -1501,7 +1828,8 @@ func _build_help() -> void:
 			"Near misses, drifts, air, flat-out runs and wrecked cops build your CHAIN multiplier.",
 			"Race the clock to each red GETAWAY gate: every one you make adds ×0.25 to all your points (up to ×2.5), and every fourth shakes the heat down a level.",
 			"Contracts pay extra cash. Every point is career XP: rank up for cash bonuses.",
-			"Battles: last car on the arena wins. Grab crates: SLAM (next hit ×2), SHIELD, BOOST. The Sky Arena's edge falls away as the fight goes on; on the rooftops the bridges get blown in sudden death.",
+			"Battles: last car on the arena wins. Grab crates: SLAM (next hit ×2), SHIELD, BOOST. The Sky Arena's edge falls away as the fight goes on.",
+			"Sky Tournament: 24 drivers, three rounds above the clouds. Race the obstacle course (16 qualify), survive the arena (8 qualify), then win the final. Fall off the course and you're back at the last checkpoint.",
 			"Spend cash in the GARAGE on cars, upgrades and paint, and in the WORKSHOP on battle kit."]:
 		var hb2 := HBoxContainer.new()
 		hb2.add_theme_constant_override("separation", 10)
@@ -1565,13 +1893,25 @@ func _build_records() -> void:
 		g1.custom_minimum_size.y = 6
 		mid.add_child(g1)
 		mid.add_child(_section("Battles"))
-		for mk in ["sky", "rooftops"]:
+		for mk in ["sky"]:
 			if not bs.has(mk):
 				continue
 			var r: Dictionary = bs[mk]
 			var bp := int(r["best_place"])
 			mid.add_child(_row(str(game.MODE_NAMES[mk]), "%d/%d won · best %d%s · %d KO" % [int(r["wins"]), int(r["played"]),
 				bp, _ordinal(bp), int(r["best_ko"])]))
+	var tp: Dictionary = d.get("tourney", {})
+	if int(tp.get("played", 0)) > 0:
+		var g2 := Control.new()
+		g2.custom_minimum_size.y = 6
+		mid.add_child(g2)
+		mid.add_child(_section("Sky Tournament"))
+		mid.add_child(_row("Driver level", str(TourneyRoster.level_for(int(tp.get("xp", 0))))))
+		mid.add_child(_row("Crowns · finals · played", "%d · %d · %d" % [int(tp.get("wins", 0)), int(tp.get("finals", 0)), int(tp.get("played", 0))]))
+		var pb := _btn("Driver profile", func(): _back_to = "records"; show_screen("profile"), false, 14)
+		pb.custom_minimum_size = Vector2(200, 40)
+		pb.size_flags_horizontal = SIZE_SHRINK_BEGIN
+		mid.add_child(pb)
 	var ch := VBoxContainer.new()
 	ch.add_theme_constant_override("separation", 4)
 	ch.size_flags_horizontal = SIZE_EXPAND_FILL
@@ -1866,6 +2206,7 @@ func _build_garage() -> void:
 	_garage_cta.alignment = BoxContainer.ALIGNMENT_END
 	bar.add_child(_garage_cta)
 	_garage_refresh()
+	_garage.set_shot(_garage_tab)
 	_intro([head, card, bar] as Array[Control])
 
 
@@ -1882,7 +2223,61 @@ func _confirm() -> void:
 func _garage_pick(d: int) -> void:
 	_garage_sel = posmod(_garage_sel + d, CarCatalog.ORDER.size())
 	Settings.haptic(10, 0.3)
+	if game.audio and game.audio.has_method("ui_whoosh"):
+		game.audio.ui_whoosh()
+	_garage_dir = signi(d)
 	_garage_refresh()
+	_garage_dir = 0
+
+
+## A new car: the showroom's lights slam up (GarageView.celebrate) and a
+## stamp lands over it.
+func _unlocked(car_name: String) -> void:
+	if _garage:
+		_garage.celebrate()
+	if game.audio:
+		game.audio.event_chime(2000)
+		if game.audio.has_method("ui_stamp"):
+			game.audio.ui_stamp()
+	Settings.haptic(80, 1.0)
+	var c: Control = screens["garage"]
+	var st := UnlockStamp.new()
+	st.car_name = car_name.to_upper()
+	st.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	st.mouse_filter = MOUSE_FILTER_IGNORE
+	st.focus = _garage.focus if _garage else null
+	c.add_child(st)
+
+
+## "UNLOCKED" slams in over the car (big, then settles), the name under it
+## on a red slash; gone after ~2.4 s.
+class UnlockStamp:
+	extends Control
+	var car_name := ""
+	var focus: Control
+	var t := 0.0
+	func _process(dt: float) -> void:
+		t += dt
+		queue_redraw()
+		if t > 2.6:
+			queue_free()
+	func _draw() -> void:
+		var r := Rect2(Vector2.ZERO, size)
+		if focus and is_instance_valid(focus):
+			r = Rect2(focus.get_global_rect().position - get_global_rect().position, focus.size)
+		var c := r.get_center() + Vector2(0, -r.size.y * 0.18)
+		var a := clampf(t / 0.12, 0.0, 1.0) * clampf((2.6 - t) / 0.4, 0.0, 1.0)
+		var k := 1.0 + 1.4 * exp(-t * 14.0)   # lands from big
+		draw_set_transform(c, -0.06, Vector2(k, k))
+		var big := "UNLOCKED"
+		var fs := 64
+		var w := UiStyle.text_width(big, fs, "display")
+		UiStyle.slant(self, Rect2(-w * 0.5 - 30, -50, w + 60, 70), Color(UiStyle.BLACK, 0.72 * a), 0.3)
+		UiStyle.text(self, Vector2(-w * 0.5, 8), big, fs, Color(UiStyle.WHITE, a), "display")
+		var nw := UiStyle.text_width(car_name, 20, "caps")
+		UiStyle.slant(self, Rect2(-nw * 0.5 - 18, 22, nw + 36, 30), Color(UiStyle.RED, a), 0.4)
+		UiStyle.text(self, Vector2(-nw * 0.5, 44), car_name, 20, Color(UiStyle.WHITE, a), "caps")
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 func _caps(text: String, col := UiStyle.DIM) -> Label:
@@ -1899,7 +2294,8 @@ func _garage_refresh() -> void:
 	var owned := SaveData.owns(id)
 	var spec := SaveData.car_spec(id)
 	if _garage:
-		_garage.show_car(spec)
+		_garage.show_car(spec, id, _garage_dir)
+		_garage.set_locked(not owned)
 	_garage_dots.count = CarCatalog.ORDER.size()
 	_garage_dots.index = _garage_sel
 	_garage_dots.owned = CarCatalog.ORDER.map(func(k): return SaveData.owns(k))
@@ -1918,9 +2314,9 @@ func _garage_refresh() -> void:
 				SaveData.data["car"] = id
 				SaveData.save()
 				game.select_car(id)
-				toast("%s is yours." % info["name"])
 				_confirm()
 				_garage_refresh()
+				_unlocked(str(info["name"]))
 			else:
 				toast("Not enough cash yet – keep running."), true, 22)
 		buy.name = "Buy"
@@ -1991,7 +2387,9 @@ func _garage_refresh() -> void:
 			if game.has_method("ui_click"):
 				game.ui_click()
 			_garage_tab = key
-			_garage_refresh())
+			_garage_refresh()
+			if _garage:
+				_garage.set_shot(key))
 		tabs.add_child(tb)
 	match _garage_tab:
 		"workshop":
@@ -2328,7 +2726,7 @@ class StatBar:
 		s.label = l.to_upper()
 		s.value = v
 		s.ref = r
-		s.custom_minimum_size = Vector2(380, 22)
+		s.custom_minimum_size = Vector2(400, 22)
 		return s
 	func _process(dt: float) -> void:
 		if absf(shown - value) > 0.002:
@@ -2337,7 +2735,15 @@ class StatBar:
 	func _draw() -> void:
 		UiStyle.text(self, Vector2(0, 15), label, 11, UiStyle.DIM, "caps")
 		var x0 := 120.0
-		var w := size.x - x0 - 4.0
+		var w := size.x - x0 - 70.0
+		# The rating out of 100, and how it compares with the car you drive.
+		var v := int(round(value * 100.0))
+		UiStyle.text(self, Vector2(x0 + w + 8.0, 17), "%d" % v, 15, UiStyle.WHITE, "display")
+		if ref >= 0.0:
+			var dv := v - int(round(ref * 100.0))
+			if dv != 0:
+				UiStyle.text(self, Vector2(x0 + w + 38.0, 16), ("+%d" if dv > 0 else "-%d") % absi(dv), 11,
+					UiStyle.WHITE if dv > 0 else UiStyle.RED_HOT, "caps")
 		var n := 20
 		var sw := w / n
 		for i in n:

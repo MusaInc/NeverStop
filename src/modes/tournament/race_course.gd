@@ -45,6 +45,15 @@ func build(seed: int) -> TourneyRace:
 		var tmp2 = picks[k]
 		picks[k] = picks[ji]
 		picks[ji] = tmp2
+	# Nor is a narrow one (hammers, turntables): the first obstacle has to
+	# take 24 cars at once.
+	if picks[0] in ["hammer", "spin", "bridge"]:
+		for k2 in range(1, picks.size()):
+			if not (picks[k2] in ["hammer", "spin", "bridge", "jump"]):
+				var tmp3 = picks[0]
+				picks[0] = picks[k2]
+				picks[k2] = tmp3
+				break
 	var xf := Transform3D()
 	_add(StartSeg.new(), xf)
 	for i in picks.size():
@@ -495,7 +504,7 @@ class SpinSeg:
 				cs.transform = post
 				b.add_child(cs)
 			TourneyKit.cyl(b, 1.2, 3.2, 6.0, Transform3D(Basis(), Vector3(0.0, -4.4, 0.0)), TourneyKit.gloss(TourneyKit.NAVY, 0.6), 12)
-			discs.append([b, dir * r.randf_range(0.45, 0.7), z])
+			discs.append([b, dir * r.randf_range(0.36, 0.56), z])
 			dir = -dir
 
 	func tick(tt: float, _dt: float) -> void:
@@ -504,8 +513,18 @@ class SpinSeg:
 
 	func advise(lp: Vector3, who: Dictionary) -> Dictionary:
 		var focus := float(who.get("focus", 0.5))
-		var x := float(who.get("lane", 0.0)) * (2.0 if focus > 0.6 else 5.0)
-		return {"x": x, "cap": lerpf(17.0, 13.0, focus), "look": 8.0, "entry_cap": lerpf(19.0, 14.0, focus)}
+		var look := 8.0
+		var x := float(who.get("lane", 0.0)) * (2.5 if focus > 0.6 else 5.0)
+		# Stay inside the disc under the aim point: where two discs meet
+		# there's only a neck in the middle to cross by.
+		var az := lp.z - look
+		var best := INF
+		for d in discs:
+			var dz := absf(az - float(d[2]))
+			best = minf(best, dz)
+		var hw := sqrt(maxf(R * R - best * best, 0.0)) - lerpf(3.2, 2.2, focus)
+		x = clampf(x, -maxf(hw, 0.0), maxf(hw, 0.0))
+		return {"x": x, "cap": lerpf(16.0, 13.0, focus), "look": look, "entry_cap": lerpf(17.0, 13.0, focus)}
 
 
 ## Pendulum hammers swinging across an open deck.
@@ -523,6 +542,7 @@ class HammerSeg:
 		width = 18.0
 		deck(Vector2(width, length), -length * 0.5, TourneyKit.TANGERINE, TourneyKit.CREAM, TourneyKit.LEMON, 2, 5.0)
 		keel(Vector2(width, length), -length * 0.5)
+		rails(-0.5, -length + 0.5, width * 0.5)
 		sign_board("HAMMER TIME", TourneyKit.TANGERINE)
 		var ph := r.randf() * TAU
 		for k in 3:
@@ -566,9 +586,10 @@ class HammerSeg:
 				if absf(lp.x - hx) < 2.9 and lp.y < hy + 1.6:
 					var w := float(h[2]) * cos(TAU * tt / float(h[3]) + float(h[4])) * TAU / float(h[3])
 					var vx := w * ARM * cos(a)
-					var push := signf(vx if absf(vx) > 0.5 else lp.x - hx) * clampf(absf(vx) * 1.3 + 7.0, 9.0, 22.0)
+					var push := signf(vx if absf(vx) > 0.5 else lp.x - hx) * clampf(absf(vx) * 1.0 + 5.0, 7.0, 15.0)
 					var bx := c.seg_basis(index)
-					car.linear_velocity += bx.x * push + Vector3.UP * 5.5
+					# The hop grows with the swing: a full-speed hit clears the rail.
+					car.linear_velocity += bx.x * push + Vector3.UP * clampf(absf(vx) * 0.22 + 2.0, 2.5, 4.8)
 					car.angular_velocity += bx.z * signf(push) * -2.0
 					_hit[id] = tt + 0.8
 					car.set_meta("smacked", tt)
@@ -577,22 +598,28 @@ class HammerSeg:
 	func advise(lp: Vector3, who: Dictionary) -> Dictionary:
 		var nerve := float(who.get("nerve", 0.5))
 		var focus := float(who.get("focus", 0.5))
-		var x := float(who.get("lane", 0.0)) * 4.0
+		# Under the middle of the swing the head goes by fastest: cross there.
+		var x := float(who.get("lane", 0.0)) * lerpf(4.0, 1.2, focus)
 		var cap := 99.0
-		var sp := maxf(float(who.get("speed", 8.0)), 7.0)
+		var sp := maxf(float(who.get("speed", 8.0)), 6.0)
 		for h in hammers:
 			var dz := lp.z - float(h[1])
-			if dz < -2.0 or dz > 22.0:
+			if dz < -2.6 or dz > 24.0:
 				continue
-			# Where will the head be as we pass under (allowing for our length)?
-			var ta := maxf(dz, 0.0) / sp
+			# Is the head anywhere near our line while we're under it?
+			var t_in := maxf(dz - 2.6, 0.0) / sp
+			var t_out := (dz + 2.6 + 2.4) / sp
 			var risky := false
-			for k in 4:
-				var tk: float = c.t + ta + k * 0.25 - 0.25
-				if absf(head_x(h, tk) - lp.x) < 4.2 + (1.0 - nerve) * 1.5:
+			var margin := 3.4 + (1.0 - nerve) * 1.2
+			var tk := t_in
+			while tk <= t_out:
+				if absf(head_x(h, c.t + tk) - x) < margin:
 					risky = true
-			if risky and randf() < focus:
-				cap = 2.0 if dz > 4.0 else 99.0
+					break
+				tk += 0.08
+			if risky and dz > 3.5 and randf() < focus * 0.85 + 0.15:
+				# Too late to stop under it; otherwise wait for the next gap.
+				cap = 1.5
 			break
 		return {"x": x, "cap": cap, "look": 10.0, "entry_cap": 99.0}
 
@@ -623,6 +650,16 @@ class SweepSeg:
 		cs.transform = xf * Transform3D(Basis(), Vector3(0.0, -0.7, -R))
 		c.body.add_child(cs)
 		TourneyKit.cyl(root, R * 0.6, R * 0.25, 9.0, Transform3D(Basis(), Vector3(0.0, -5.9, -R)), TourneyKit.gloss(TourneyKit.NAVY, 0.6), 24)
+		# A kerb round the rim, open where the course comes in and goes out.
+		var n := 20
+		for k in n:
+			var a0 := TAU * k / n
+			var a1 := TAU * (k + 1) / n
+			var mid := (a0 + a1) * 0.5
+			if absf(wrapf(mid - PI * 0.5, -PI, PI)) < 0.42 or absf(wrapf(mid + PI * 0.5, -PI, PI)) < 0.42:
+				continue
+			var rr := R - 0.4
+			_rail(Vector3(cos(a0) * rr, 0.0, -R + sin(a0) * rr), Vector3(cos(a1) * rr, 0.0, -R + sin(a1) * rr))
 		# The pillar (solid) and the bar(s).
 		TourneyKit.cyl(root, 2.0, 2.4, 3.2, Transform3D(Basis(), Vector3(0.0, 1.6, -R)), TourneyKit.gloss(TourneyKit.LEMON, 0.3), 20)
 		var pc := CollisionShape3D.new()
@@ -656,12 +693,12 @@ class SweepSeg:
 			var a_car := atan2(lp.z, lp.x)
 			for k in arms:
 				for s in [0.0, PI]:
-					var a_bar := -(omega * tt + PI * 0.5 * k) + s
+					var a_bar: float = -(omega * tt + PI * 0.5 * k) + s
 					var da := wrapf(a_car - a_bar, -PI, PI)
 					if absf(da * rr) < 1.6:
 						var tang := Vector3(-sin(a_bar), 0.0, cos(a_bar)) * -signf(omega)
-						var push := tang * clampf(absf(omega) * rr * 1.4 + 6.0, 8.0, 24.0)
-						car.linear_velocity += c.seg_basis(index) * push + Vector3.UP * 3.5
+						var push := tang * clampf(absf(omega) * rr * 1.1 + 5.0, 7.0, 18.0)
+						car.linear_velocity += c.seg_basis(index) * push + Vector3.UP * 3.0
 						_hit[id] = tt + 0.6
 						car.set_meta("smacked", tt)
 
@@ -917,7 +954,7 @@ class BridgeSeg:
 	extends Seg
 	var planks: Array = []    # [body, base x, amp, period, phase]
 	const GAP := 36.0
-	const PW := 6.5
+	const PW := 7.4
 
 	func build(r: RandomNumberGenerator) -> void:
 		kind = "bridge"
@@ -939,7 +976,7 @@ class BridgeSeg:
 			TourneyKit.box(b, Vector3(PW, 1.0, GAP), Transform3D(Basis(), Vector3(0.0, -0.5, 0.0)), m, b)
 			for s in [-1.0, 1.0]:
 				TourneyKit.box(b, Vector3(0.35, 0.5, GAP), Transform3D(Basis(), Vector3(s * (PW * 0.5 - 0.18), 0.25, 0.0)), TourneyKit.glow(TourneyKit.LEMON, 1.6), null, false)
-			planks.append([b, bx, 4.4, per, ph + (PI if k == 1 else 0.0)])
+			planks.append([b, bx, 3.8, per, ph + (PI if k == 1 else 0.0)])
 
 	func plank_x(p: Array, tt: float) -> float:
 		return float(p[1]) + float(p[2]) * sin(TAU * tt / float(p[3]) + float(p[4]))

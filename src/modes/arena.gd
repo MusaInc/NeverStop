@@ -1,13 +1,10 @@
 class_name Arena
 extends Node3D
-## Battle arenas: ten cars, one surface high above the city, last car on it
-## wins. Two of them, both built from the city layout at start-up:
-##
-##   SKY      ("Sky Arena") a floating disc 64 m across hovering over a
-##            low-rise block on the edge of downtown, the towers all round.
-##   ROOFTOPS ("Rooftop Rumble") steel decks on top of five of the tallest
-##            business towers, linked by open girder bridges (ramps where the
-##            towers differ in height).
+## Battle arena: ten cars, one surface high above the city, last car on it
+## wins. SKY ("Sky Arena"): a floating disc 64 m across hovering over a
+## low-rise block on the edge of downtown, the towers all round, built from
+## the city layout at start-up. (Rooftop Rumble was retired in 3.3.0 for the
+## Sky Tournament: src/modes/tournament/.)
 ##
 ## No rails anywhere: off the edge is out. A car whose centre drops KO_DROP
 ## under the lowest deck is knocked out (credit to whoever hit it last, if
@@ -16,13 +13,12 @@ extends Node3D
 ## Rivals are the player's own garage cars, driven by AIDriver aimed at a
 ## victim (direct pursuit, rams on) with an edge sense on top: they look
 ## ahead along their velocity and brake / turn in rather than drive off,
-## unless they're carrying a hit. On the rooftops they route deck to deck
-## across the bridges.
+## unless they're carrying a hit.
 
 signal knocked_out(car: Car, by: Car, place: int)
 signal finished(winner: Car)
 
-enum Kind { SKY, ROOFTOPS }
+enum Kind { SKY }
 
 const KO_DROP := 7.0
 const CREDIT_WINDOW := 4.0
@@ -30,30 +26,6 @@ const N_CARS := 10
 const SKY_R := 32.0
 const SKY_H := 2.4
 const SKY_ALT := 72.0       # metres above the street
-const BRIDGE_W := 11.0
-const DECK_MARGIN := 3.5
-const DECK_T := 1.2
-const RAISE := 24.0          # most a rooftop deck stands above its roof
-## Rooftops: which roofs qualify, how links are made.
-const ROOF_Y := Vector2(30.0, 260.0)       # roof heights considered (m)
-const ROOF_HALF := Vector2(7.0, 30.0)      # roof half sizes considered (m)
-const STEEP := 0.4                         # steepest ramp (rise / run)
-const NARROW_W := 6.0
-const APRON := 8.0                         # most a roof's steel apron reaches out (m a side)
-const LIP := 0.32                          # parapet lip (BuildingMesher.PARAPET) + a hair
-const WEDGE_L := 2.6                       # wedge from the roof up to a link's end
-const JUMP_GAP := Vector2(5.0, 19.0)       # clear gap a jump spans (m)
-const JUMP_DROP := 9.0                     # most a jump lands below its takeoff
-const GAP := 7.0                           # open gap in a jump road
-const GAP_LIP := Vector2(5.5, 0.9)         # each lip: length, rise
-const GAP_MIN_LINK := 40.0
-const KICK_L := 6.5
-const KICK_H := 1.8
-const KICK_W := 6.0
-## KO: off every surface and this far under the level you were on (or the
-## lowest surface you're near), or off for too long.
-const KO_FALL := 5.0
-const KO_OFF_T := 3.0
 signal crashed_down(car: Car, at: Vector3)
 ## Sudden death and the arena coming apart: HUD call-outs.
 signal alert(text: String, warn: bool)
@@ -63,23 +35,13 @@ signal alert(text: String, warn: bool)
 const COLLAPSE_AT := [40.0, 62.0, 84.0, 106.0]
 const COLLAPSE_R := [27.0, 22.5, 18.0, 14.0]
 const WARN_T := 4.0
-## Rooftop Rumble: from SUDDEN_T the links are blown one at a time (never
-## one that would cut a roof off), every LINK_EVERY s.
-const SUDDEN_T := 70.0
-const LINK_EVERY := 16.0
 ## Sudden death: every shove in the arena is this much harder.
 const SUDDEN_PUSH := 1.4
-const LINK_WARN := 3.0
-var _pending_link := -1
-var _pending_t := 0.0
 var sudden_death := false
 var time_skip := 0.0           # captures (--arena-time=s): jump the clock at GO
 var sky_r := SKY_R
 var _stage := 0
 var _warned := -1
-var _next_link_t := 0.0
-var _link_parts := {}          # link index -> {"meshes": [[node, xf]], "shapes": [CollisionShape3D], "pieces": [index]}
-var _gone_links := {}          # link index -> true
 var _debris: Array = []        # [Node3D, velocity, spin axis, spin rate, age, keep (restore later)]
 var _sky_cs: CylinderShape3D
 var _sky_top_mat: ShaderMaterial
@@ -93,8 +55,7 @@ var layout: CityLayout
 ## Walkable pieces: {type:"disc"|"deck"|"bridge", xf:Transform3D (top-centre, deck
 ## frame), half:Vector2 (x/z half size; disc: radius in x), id}
 var pieces: Array = []
-var decks: Array = []          # indices into pieces (graph nodes)
-var links: Array = []          # [deck a, deck b, bridge piece index, end on a, end on b]
+var decks: Array = []          # indices into pieces (the disc)
 var floor_y := 0.0             # lowest deck top
 var centre := Vector3.ZERO
 var built := false
@@ -111,11 +72,8 @@ const COUNTDOWN := 3.0
 var rng := RandomNumberGenerator.new()
 var _fallen: Array = []        # [car, seconds since KO]
 var _body: StaticBody3D
-var _slots: Array = []
 var _touch_t := 0.0
 static var _shader: Shader
-var _roof_props: Array = []    # positions of roof plant on the battle roofs
-var _roofs_cleared := false
 
 
 func build(p_layout: CityLayout, p_kind: int) -> Arena:
@@ -126,10 +84,7 @@ func build(p_layout: CityLayout, p_kind: int) -> Arena:
 	_body.collision_layer = 1 | (1 << 3)
 	_body.collision_mask = 0
 	add_child(_body)
-	if kind == Kind.SKY:
-		_build_sky()
-	else:
-		_build_rooftops()
+	_build_sky()
 	built = true
 	return self
 
@@ -280,720 +235,6 @@ func _build_sky() -> void:
 	core.position = -Vector3.UP * 13.0
 	_sky_under.add_child(core)
 
-
-## Rooftop Rumble on the city's own roofs: a cluster of 5-7 existing towers
-## of different heights near downtown, their roofs (exactly as the city
-## draws and collides them) the battle floors, joined by added links:
-##   ramp    steep concrete climbs between roofs of very different heights
-##   road    long elevated roads (asphalt, lane line) over the streets
-##   narrow  thin girder crossings, one car wide
-##   bridge  ordinary steel bridges
-##   jump    a kicker on one roof's edge and nothing else: clear the gap
-##           (one way, from the higher roof or level)
-## No rails anywhere: over the edge is out.
-func _build_rooftops() -> void:
-	var grid := layout._building_grid()
-	var cands: Array = []   # [b, centre2, roof xf (top centre), half, roof y]
-	var cbd := CityLayout.CBD_CENTER
-	for b in layout.buildings:
-		if b["kind"] != "normal" or BuildingMesher.shaped(b):
-			continue
-		var c2: Vector2 = layout.base_center(b)
-		if c2.distance_to(cbd) > 430.0:
-			continue
-		var t: Array = b["tiers"][-1]
-		# (Deco and stone towers over 70 m wear crowns: piers and finials on the roof edge.)
-		if int(b["style"]) in [CityLayout.Style.DECO, CityLayout.Style.STONE] and float(t[5]) > 70.0:
-			continue
-		var roof := BuildingMesher.roof_y(b)
-		if roof < ROOF_Y.x or roof > ROOF_Y.y:
-			continue
-		var half := Vector2((float(t[2]) - float(t[0])) * 0.5, (float(t[3]) - float(t[1])) * 0.5)
-		if minf(half.x, half.y) < ROOF_HALF.x or maxf(half.x, half.y) > ROOF_HALF.y:
-			continue
-		var X := CityLayout.bxf(b)
-		var lc := Vector3((float(t[0]) + float(t[2])) * 0.5, 0.0, (float(t[1]) + float(t[3])) * 0.5)
-		var w := X * lc
-		var rxf := Transform3D(X.basis.orthonormalized(), Vector3(w.x, roof, w.z))
-		# Open sky over the roof (no taller neighbour or spire leaning over it)
-		# and next to no roof plant in the way.
-		if not _box_clear(grid, rxf, half - Vector2(0.8, 0.8), 0.6, 10.0, [b]):
-			continue
-		# Apron: a steel deck bolted round the roof, out over the street as
-		# far as the air is clear (up to APRON m a side): a bigger floor.
-		var ext := 0.0
-		for e: float in [APRON, APRON * 0.75, APRON * 0.5, APRON * 0.25]:
-			if _box_clear(grid, rxf, half + Vector2(e + 2.0, e + 2.0), -4.0, 6.0, [b]):
-				ext = e
-				break
-		cands.append([b, Vector2(w.x, w.z), rxf, half + Vector2(ext, ext), roof, half])
-	# Neighbouring aprons never overlap (nor come within 2 m): the bigger
-	# one gives way a metre at a time.
-	for i in cands.size():
-		for j in range(i + 1, cands.size()):
-			var A0: Array = cands[i]
-			var B0: Array = cands[j]
-			if (A0[1] as Vector2).distance_to(B0[1]) > 140.0:
-				continue
-			var guard := 0
-			while guard < 20 and _rects_overlap(A0[2], (A0[3] as Vector2) + Vector2(1.0, 1.0), B0[2], (B0[3] as Vector2) + Vector2(1.0, 1.0)):
-				guard += 1
-				var ea: float = (A0[3] as Vector2).x - (A0[5] as Vector2).x
-				var eb: float = (B0[3] as Vector2).x - (B0[5] as Vector2).x
-				if ea <= 0.0 and eb <= 0.0:
-					break
-				if ea >= eb:
-					A0[3] = (A0[3] as Vector2) - Vector2(minf(1.0, ea), minf(1.0, ea))
-				else:
-					B0[3] = (B0[3] as Vector2) - Vector2(minf(1.0, eb), minf(1.0, eb))
-	# Pairs: which can be bridged (and how steep), which can be jumped.
-	var memo := {}
-	var link_of := func(i: int, j: int) -> Dictionary:
-		var key := Vector2i(mini(i, j), maxi(i, j))
-		if memo.has(key):
-			return memo[key]
-		var r := {}
-		var A: Array = cands[key.x]
-		var B: Array = cands[key.y]
-		var d := (A[1] as Vector2).distance_to(B[1])
-		if d < 135.0:
-			var ends := _link_ends(A, B)
-			var pa: Vector3 = ends[0]
-			var pb: Vector3 = ends[1]
-			var flat := Vector2(pb.x - pa.x, pb.z - pa.z).length()
-			var dy := absf(pb.y - pa.y)
-			if flat > 6.0 and flat < 115.0 and dy / flat <= STEEP and _span_clear(grid, pa, pb, A[0], B[0], BRIDGE_W):
-				r["bridge"] = [pa, pb, flat, dy / flat]
-			var gap := flat - 3.0
-			if gap > JUMP_GAP.x and gap < JUMP_GAP.y and dy <= JUMP_DROP \
-					and _span_clear(grid, pa + Vector3.UP * 2.0, pb + Vector3.UP * 2.0, A[0], B[0], 4.0):
-				r["jump"] = [pa, pb, gap]
-		memo[key] = r
-		return r
-	# Grow a cluster from each seed: always the tower that connects to the
-	# most chosen ones, favouring a height the cluster doesn't have yet.
-	var best: Array = []
-	var best_score := -INF
-	var ranked: Array = []
-	var seeds := range(cands.size())
-	for si in seeds:
-		var chosen: Array = [si]
-		while chosen.size() < 9:
-			var pick := -1
-			var pick_s := -INF
-			for ci in cands.size():
-				if ci in chosen:
-					continue
-				var links_to := 0
-				var near_h := INF
-				for hi in chosen:
-					var lk: Dictionary = link_of.call(ci, hi)
-					if lk.has("bridge"):
-						links_to += 1
-					near_h = minf(near_h, absf(float(cands[ci][4]) - float(cands[hi][4])))
-				if links_to == 0:
-					continue
-				var s := links_to * 4.0 + minf(near_h, 18.0) * 0.35 \
-					- (cands[ci][1] as Vector2).distance_to(cands[si][1]) * 0.02
-				if s > pick_s:
-					pick_s = s
-					pick = ci
-			if pick < 0:
-				break
-			chosen.append(pick)
-		var ys: Array = chosen.map(func(c): return float(cands[c][4]))
-		var n_links := 0
-		var n_jumps := 0
-		for a in chosen.size():
-			for b2 in range(a + 1, chosen.size()):
-				var lk: Dictionary = link_of.call(chosen[a], chosen[b2])
-				n_links += 1 if lk.has("bridge") else 0
-				n_jumps += 1 if lk.has("jump") else 0
-		var room := 0.0
-		for c in chosen:
-			room += minf((cands[c][3] as Vector2).x, (cands[c][3] as Vector2).y)
-		var score := chosen.size() * 12.0 + minf(ys.max() - ys.min(), 45.0) * 0.5 + minf(n_links, chosen.size() + 6) * 3.0 \
-			+ minf(n_jumps, 2) * 6.0 + room * 0.9
-		ranked.append([score, chosen])
-		if score > best_score:
-			best_score = score
-			best = chosen
-	if best.is_empty():
-		push_warning("Arena: no rooftop cluster found")
-		return
-	if OS.get_environment("ARENA_DEBUG") != "":
-		for a in best.size():
-			for b2 in range(a + 1, best.size()):
-				var A2: Array = cands[best[a]]
-				var B2: Array = cands[best[b2]]
-				var e2 := _link_ends(A2, B2)
-				var fl := Vector2((e2[1] as Vector3).x - (e2[0] as Vector3).x, (e2[1] as Vector3).z - (e2[0] as Vector3).z).length()
-				print("pair %d-%d flat %.0f dy %.0f clear %s link %s" % [a, b2, fl, absf(A2[4] - B2[4]),
-					_span_clear(grid, e2[0], e2[1], A2[0], B2[0], 8.0), str(link_of.call(best[a], best[b2]).keys())])
-	# Links for a cluster: a spanning set first (every roof reachable by
-	# road), then extra loops, never two links crossing at about the same
-	# height, never two leaving a roof from the same spot. Then keep the
-	# largest group the links actually join. Returns [roofs, links].
-	var place := func(cluster: Array) -> Array:
-		var all_pairs: Array = []
-		for a in cluster.size():
-			for b2 in range(a + 1, cluster.size()):
-				var lk: Dictionary = link_of.call(cluster[a], cluster[b2])
-				if lk.has("bridge"):
-					all_pairs.append([cluster[a], cluster[b2], lk["bridge"]])
-		all_pairs.sort_custom(func(x, y): return float(x[2][2]) < float(y[2][2]))   # shortest first
-		var used: Array = []    # [a, b, pa, pb]
-		var comp := {}
-		for ci in cluster:
-			comp[ci] = ci
-		var find := func(x):
-			while comp[x] != x:
-				x = comp[x]
-			return x
-		for pass_i in 2:
-			for pr in all_pairs:
-				if used.size() >= cluster.size() + 5:
-					break
-				var a: int = pr[0]
-				var b2: int = pr[1]
-				if used.any(func(u): return (u[0] == a and u[1] == b2) or (u[0] == b2 and u[1] == a)):
-					continue
-				var joins: bool = find.call(a) != find.call(b2)
-				if pass_i == 0 and not joins:
-					continue
-				var pa: Vector3 = pr[2][0]
-				var pb: Vector3 = pr[2][1]
-				if not _link_fits(used, pa, pb, BRIDGE_W + 2.0):
-					# Slide it sideways along both roof edges to a free spot
-					# (parallel links between neighbours are fine).
-					var axis := pb - pa
-					axis.y = 0.0
-					var side := Vector3(-axis.z, 0.0, axis.x).normalized()
-					var found := false
-					for off: float in [14.0, -14.0, 26.0, -26.0]:
-						var qa := pa + side * off
-						var qb := pb + side * off
-						if _in_rect(cands[a], qa, BRIDGE_W * 0.5 + 1.0) and _in_rect(cands[b2], qb, BRIDGE_W * 0.5 + 1.0) \
-								and _link_fits(used, qa, qb, BRIDGE_W + 2.0) and _span_clear(grid, qa, qb, cands[a][0], cands[b2][0], BRIDGE_W):
-							pa = qa
-							pb = qb
-							found = true
-							break
-					if not found:
-						continue
-				used.append([a, b2, pa, pb])
-				comp[find.call(a)] = find.call(b2)
-		var groups := {}
-		for ci in cluster:
-			var r0 = find.call(ci)
-			if not groups.has(r0):
-				groups[r0] = []
-			groups[r0].append(ci)
-		var main: Array = []
-		for gk in groups:
-			if (groups[gk] as Array).size() > main.size():
-				main = groups[gk]
-		return [main, used.filter(func(u): return u[0] in main and u[1] in main)]
-	# The best of the top clusters once linked.
-	ranked.sort_custom(func(x, y): return x[0] > y[0])
-	var used: Array = []
-	best_score = -INF
-	var seen := {}
-	for rk in ranked.slice(0, 40):
-		var key := str((rk[1] as Array).duplicate().map(func(v): return v))
-		var sorted_c: Array = (rk[1] as Array).duplicate()
-		sorted_c.sort()
-		key = str(sorted_c)
-		if seen.has(key):
-			continue
-		seen[key] = true
-		var res: Array = place.call(rk[1])
-		var roofs: Array = res[0]
-		var ys2: Array = roofs.map(func(c): return float(cands[c][4]))
-		var room2 := 0.0
-		for c in roofs:
-			room2 += minf((cands[c][3] as Vector2).x, (cands[c][3] as Vector2).y)
-		# Loops (links beyond the spanning set) are what make it a network:
-		# more than one way between roofs, and bridges that can go.
-		var loops := maxi(0, (res[1] as Array).size() - (roofs.size() - 1))
-		var sc := roofs.size() * 12.0 + (res[1] as Array).size() * 6.0 + loops * 16.0 + minf(ys2.max() - ys2.min(), 45.0) * 0.5 + room2 * 0.9
-		if roofs.size() >= 2 and sc > best_score:
-			best_score = sc
-			best = roofs
-			used = res[1]
-	# Roofs.
-	var idx := {}
-	floor_y = INF
-	for ci in best:
-		var cd: Array = cands[ci]
-		idx[ci] = pieces.size()   # (links name decks by piece index, as route() expects)
-		decks.append(pieces.size())
-		var top_xf: Transform3D = cd[2]
-		top_xf.origin.y += LIP
-		pieces.append({"type": "deck", "xf": top_xf, "half": cd[3], "b": cd[0], "roof": true})
-		floor_y = minf(floor_y, cd[4])
-		_apron_geometry(top_xf, cd[3], cd[5])
-	var n_narrow := 0
-	# The two longest, flattest roads get a gap in the middle to jump.
-	var gaps: Array = used.filter(func(u):
-		var f := Vector2((u[3] as Vector3).x - (u[2] as Vector3).x, (u[3] as Vector3).z - (u[2] as Vector3).z).length()
-		return f >= GAP_MIN_LINK and absf((u[3] as Vector3).y - (u[2] as Vector3).y) / f <= 0.15)
-	gaps.sort_custom(func(x, y): return (x[2] as Vector3).distance_to(x[3]) > (y[2] as Vector3).distance_to(y[3]))
-	gaps = gaps.slice(0, 2)
-	for u in used:
-		var pa: Vector3 = u[2]
-		var pb: Vector3 = u[3]
-		var flat := Vector2(pb.x - pa.x, pb.z - pa.z).length()
-		var slope := absf(pb.y - pa.y) / flat
-		var style := "bridge"
-		var w := BRIDGE_W
-		if slope > 0.24:
-			style = "ramp"
-			w = 10.0
-		elif flat > 36.0:
-			style = "road"
-			w = 12.0
-		elif flat > 16.0 and slope < 0.1 and n_narrow < 2:
-			style = "narrow"
-			w = NARROW_W
-			n_narrow += 1
-		if u in gaps:
-			style = "gap"
-			w = 11.0
-		var bi := pieces.size()
-		var li := links.size()
-		var c0 := get_child_count()
-		var s0 := _body.get_child_count()
-		if style == "gap":
-			_gap_geometry(pa, pb, w, li)
-		else:
-			_link_geometry(pa, pb, w, style)
-			pieces[bi]["link"] = li
-		var parts := {"meshes": [], "shapes": [], "pieces": range(bi, pieces.size())}
-		for ci in range(c0, get_child_count()):
-			var n := get_child(ci) as Node3D
-			if n:
-				parts["meshes"].append([n, n.transform])
-		for ci in range(s0, _body.get_child_count()):
-			parts["shapes"].append(_body.get_child(ci))
-		_link_parts[li] = parts
-		links.append([idx[u[0]], idx[u[1]], bi, pa, pb, style, false])
-	# Jumps: up to two, from the higher roof, where there's no link already
-	# and the kicker's run-up is clear of the other links' ends.
-	var n_jump := 0
-	for a in best.size():
-		for b2 in range(best.size()):
-			if a == b2 or n_jump >= 2:
-				continue
-			var A: int = best[a]
-			var B: int = best[b2]
-			if float(cands[A][4]) + 0.3 < float(cands[B][4]):
-				continue   # take off from the higher roof (or level)
-			if used.any(func(u): return (u[0] == A and u[1] == B) or (u[0] == B and u[1] == A)):
-				continue
-			if links.any(func(l): return l[5] == "jump" and ((l[0] == idx[A] and l[1] == idx[B]) or (l[0] == idx[B] and l[1] == idx[A]))):
-				continue
-			var lk: Dictionary = link_of.call(A, B)
-			if not lk.has("jump"):
-				continue
-			var ends := _link_ends(cands[A], cands[B])
-			var pa: Vector3 = ends[0]
-			var pb: Vector3 = ends[1]
-			var dir := Vector3(pb.x - pa.x, 0.0, pb.z - pa.z).normalized()
-			# Run-up: as long as the roof allows (at least 9 m before the kicker).
-			var run := KICK_L + 9.0
-			while run < KICK_L + 26.0 and _piece_has(idx[A], pa - dir * (run + 1.5), 2.0):
-				run += 1.5
-			if not _piece_has(idx[A], pa - dir * run, 2.0):
-				continue   # no run-up on that roof
-			if not _link_fits(used, pa, pb, 9.0):
-				continue
-			_kicker(pa, dir)
-			links.append([idx[A], idx[B], -1, pa - dir * run, pb + dir * 4.0, "jump", true])
-			used.append([A, B, pa, pb])
-			n_jump += 1
-	# Roof plant on the battle roofs (hidden while a battle runs).
-	for ci in best:
-		var rxf: Transform3D = cands[ci][2]
-		var half: Vector2 = cands[ci][3]
-		var inv := rxf.affine_inverse()
-		for p in layout.props:
-			var o: Vector3 = (p[1] as Transform3D).origin
-			if absf(o.x - rxf.origin.x) > 45.0 or absf(o.z - rxf.origin.z) > 45.0:
-				continue
-			var lp := inv * o
-			if absf(lp.y) < 4.0 and absf(lp.x) < half.x + 1.0 and absf(lp.z) < half.y + 1.0:
-				_roof_props.append(o)
-	var sum := Vector3.ZERO
-	for di in decks:
-		sum += (pieces[di]["xf"] as Transform3D).origin
-	centre = sum / maxf(decks.size(), 1)
-	var hs: Array = best.map(func(c): return snappedf(float(cands[c][4]), 1.0))
-	var kinds: Array = links.map(func(l): return l[5])
-	print("Arena rooftops: %d roofs (heights %s), links %s, floor %.0f m, centre %s" % [decks.size(), str(hs), str(kinds), floor_y, centre.snapped(Vector3.ONE)])
-
-
-## Roof plant and other props by 8 m cell (to keep battle roofs clear).
-## Hides (or brings back) the roof plant on the battle roofs: the roofs are
-## the arena floor while a battle runs (props never collide with cars, so
-## this is only what's drawn).
-func clear_roofs(world: CityWorld, clear: bool) -> void:
-	if world == null or _roof_props.is_empty() or _roofs_cleared == clear:
-		return
-	_roofs_cleared = clear
-	var keys := {}
-	for o: Vector3 in _roof_props:
-		var k := CityWorld.item_key(o)
-		if clear:
-			world.broken[k] = true
-		else:
-			world.broken.erase(k)
-		keys[Vector2i(floori(o.x / CityWorld.CHUNK), floori(o.z / CityWorld.CHUNK))] = true
-	for key in keys:
-		world.refresh_props(key)
-
-
-func _roof_prop_index() -> Dictionary:
-	var out := {}
-	for p in layout.props:
-		var o: Vector3 = (p[1] as Transform3D).origin
-		if o.y < 20.0:
-			continue
-		var k := Vector2i(floori(o.x / 8.0), floori(o.z / 8.0))
-		if not out.has(k):
-			out[k] = []
-		out[k].append(o)
-	return out
-
-
-func _roof_clutter(index: Dictionary, xf: Transform3D, half: Vector2) -> int:
-	var n := 0
-	var inv := xf.affine_inverse()
-	var r := maxf(half.x, half.y) + 2.0
-	var c := xf.origin
-	for gx in range(floori((c.x - r) / 8.0), floori((c.x + r) / 8.0) + 1):
-		for gz in range(floori((c.z - r) / 8.0), floori((c.z + r) / 8.0) + 1):
-			for o: Vector3 in index.get(Vector2i(gx, gz), []):
-				var lp := inv * o
-				if absf(lp.y) < 3.0 and absf(lp.x) < half.x + 0.5 and absf(lp.z) < half.y + 0.5:
-					n += 1
-	return n
-
-
-## Where a link leaves each roof: on the line between the centres, 1.2 m
-## inside the edge, up on the parapet lip (a short wedge climbs to it).
-## p is on candidate roof c's floor (apron included), `inset` m in from
-## its sides (the edge it leaves from doesn't count: ends sit on it).
-func _in_rect(c: Array, p: Vector3, inset: float) -> bool:
-	var xf: Transform3D = c[2]
-	var half: Vector2 = c[3]
-	var lp := xf.affine_inverse() * p
-	var ex := half.x - absf(lp.x)
-	var ez := half.y - absf(lp.z)
-	# The end lies on one edge (the smaller margin): only the other axis needs room.
-	if ex < ez:
-		return ez > inset and ex > -1.0
-	return ex > inset and ez > -1.0
-
-
-## Two rectangles (xf origin = centre, basis x/z = axes, half sizes) overlap
-## on the ground plan (separating axes).
-func _rects_overlap(xa: Transform3D, ha: Vector2, xb: Transform3D, hb: Vector2) -> bool:
-	var corners := func(xf: Transform3D, h: Vector2) -> Array:
-		var out: Array = []
-		for sx in [-1.0, 1.0]:
-			for sz in [-1.0, 1.0]:
-				var q: Vector3 = xf.origin + xf.basis.x.normalized() * h.x * sx + xf.basis.z.normalized() * h.y * sz
-				out.append(Vector2(q.x, q.z))
-		return out
-	var ca: Array = corners.call(xa, ha)
-	var cb: Array = corners.call(xb, hb)
-	for ax3: Vector3 in [xa.basis.x, xa.basis.z, xb.basis.x, xb.basis.z]:
-		var ax := Vector2(ax3.x, ax3.z).normalized()
-		var a0 := INF
-		var a1 := -INF
-		var b0 := INF
-		var b1 := -INF
-		for c: Vector2 in ca:
-			a0 = minf(a0, c.dot(ax))
-			a1 = maxf(a1, c.dot(ax))
-		for c: Vector2 in cb:
-			b0 = minf(b0, c.dot(ax))
-			b1 = maxf(b1, c.dot(ax))
-		if a1 < b0 or b1 < a0:
-			return false
-	return true
-
-
-## The battle floor on a roof: one steel plate just over the parapet, the
-## roof's size plus its apron, hazard band at the drop, brackets under the
-## overhang back to the walls, amber lights round the edge.
-func _apron_geometry(xf: Transform3D, half: Vector2, roof_half: Vector2) -> void:
-	var t := 0.5
-	var size := Vector3(half.x * 2.0, t, half.y * 2.0)
-	var cxf := Transform3D(xf.basis, xf.origin - Vector3.UP * t * 0.5)
-	var cs := CollisionShape3D.new()
-	var box := BoxShape3D.new()
-	box.size = size
-	cs.shape = box
-	cs.transform = cxf
-	_body.add_child(cs)
-	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = size
-	mi.mesh = bm
-	mi.material_override = _deck_mat(1, half, Color(0.15, 0.155, 0.17))
-	mi.transform = cxf
-	add_child(mi)
-	var ext := half.x - roof_half.x
-	var steel := _metal(Color(0.22, 0.23, 0.26))
-	if ext > 0.5:
-		# Brackets: a beam under the plate out to the edge and a strut down
-		# to the wall, every ~7 m along each side.
-		for e in 4:
-			var along_x := e < 2
-			var sgn := 1.0 if e % 2 == 0 else -1.0
-			var span := roof_half.x if along_x else roof_half.y
-			var n := maxi(2, int(span * 2.0 / 7.0))
-			for i in n + 1:
-				var u := lerpf(-span, span, float(i) / n)
-				var wall := Vector3(u, 0.0, sgn * roof_half.y) if along_x else Vector3(sgn * roof_half.x, 0.0, u)
-				var edge := Vector3(u, 0.0, sgn * half.y) if along_x else Vector3(sgn * half.x, 0.0, u)
-				var a := xf * (wall - Vector3.UP * (ext * 0.8 + 0.6))
-				var b := xf * (edge - Vector3.UP * (t + 0.2))
-				var c := xf * (wall - Vector3.UP * (t + 0.2))
-				_strut(c, b, 0.35, steel)
-				_strut(a, b, 0.3, steel)
-	var glow := _glow(Color(1.0, 0.62, 0.12), 2.2)
-	for e in 4:
-		var horiz := e < 2
-		var s2 := 1.0 if e % 2 == 0 else -1.0
-		var sz := Vector3(half.x * 2.0 + 0.2, 0.16, 0.2) if horiz else Vector3(0.2, 0.16, half.y * 2.0 + 0.2)
-		var lp := Vector3(0.0, -0.3, s2 * (half.y + 0.05)) if horiz else Vector3(s2 * (half.x + 0.05), -0.3, 0.0)
-		_box_mesh(sz, Transform3D(xf.basis, xf * lp), glow)
-
-
-func _strut(a: Vector3, b: Vector3, w: float, mat: Material) -> void:
-	var d := b - a
-	if d.length() < 0.2:
-		return
-	var up := Vector3.UP if absf(d.normalized().y) < 0.95 else Vector3.RIGHT
-	_box_mesh(Vector3(w, w, d.length()), Transform3D(Basis.looking_at(d.normalized(), up), (a + b) * 0.5), mat)
-
-
-func _link_ends(A: Array, B: Array) -> Array:
-	var pa := _edge_point(A[2], A[3], (B[2] as Transform3D).origin, 1.2)
-	var pb := _edge_point(B[2], B[3], (A[2] as Transform3D).origin, 1.2)
-	return [pa + Vector3.UP * LIP, pb + Vector3.UP * LIP]
-
-
-## The span between two roofs (at and just over the deck) is clear of every
-## other building.
-func _span_clear(grid: Dictionary, pa: Vector3, pb: Vector3, ba: Dictionary, bb: Dictionary, w: float) -> bool:
-	var flat := Vector2(pb.x - pa.x, pb.z - pa.z).length()
-	var dir := (pb - pa).normalized()
-	var side := Vector3(-dir.z, 0.0, dir.x).normalized()
-	var n := int(flat / 2.0) + 1
-	for i in n + 1:
-		var p := pa.lerp(pb, float(i) / n)
-		for s: float in [-0.5, 0.0, 0.5]:
-			var q := p + side * w * s
-			for bd in grid.get(Vector2i(floori(q.x / 50.0), floori(q.z / 50.0)), []):
-				if is_same(bd, ba) or is_same(bd, bb):
-					continue
-				for yy: float in [-1.5, 1.0, 5.0]:
-					if layout.inside(bd, Vector3(q.x, q.y + yy, q.z), 0.6):
-						return false
-	return true
-
-
-## A new link from pa to pb doesn't cross another at a similar height, nor
-## start / end within `room` m of another's end.
-func _link_fits(used: Array, pa: Vector3, pb: Vector3, room := 7.0) -> bool:
-	var a2 := Vector2(pa.x, pa.z)
-	var b2 := Vector2(pb.x, pb.z)
-	for u in used:
-		var qa: Vector3 = u[2]
-		var qb: Vector3 = u[3]
-		for e: Vector3 in [qa, qb]:
-			for f: Vector3 in [pa, pb]:
-				if e.distance_to(f) < room:
-					return false
-		var x = Geometry2D.segment_intersects_segment(a2, b2, Vector2(qa.x, qa.z), Vector2(qb.x, qb.z))
-		if x != null:
-			var t1 := a2.distance_to(x) / maxf(a2.distance_to(b2), 0.01)
-			var t2 := Vector2(qa.x, qa.z).distance_to(x) / maxf(Vector2(qa.x, qa.z).distance_to(Vector2(qb.x, qb.z)), 0.01)
-			if absf(lerpf(pa.y, pb.y, t1) - lerpf(qa.y, qb.y, t2)) < 6.0:
-				return false
-	return true
-
-
-func _piece_has(pi: int, p: Vector3, inset: float) -> bool:
-	var pc: Dictionary = pieces[pi]
-	var lp := (pc["xf"] as Transform3D).affine_inverse() * p
-	var half: Vector2 = pc["half"]
-	return absf(lp.x) < half.x - inset and absf(lp.z) < half.y - inset
-
-
-## A slab (collision + mesh) whose top runs a -> b, `w` wide.
-func _slab(a: Vector3, b: Vector3, w: float, t: float, mat: Material) -> Transform3D:
-	var d := b - a
-	var basis := Basis.looking_at(d.normalized(), Vector3.UP)
-	var mid := (a + b) * 0.5
-	var cxf := Transform3D(basis, mid - basis.y * t * 0.5)
-	var cs := CollisionShape3D.new()
-	var box := BoxShape3D.new()
-	box.size = Vector3(w, t, d.length())
-	cs.shape = box
-	cs.transform = cxf
-	_body.add_child(cs)
-	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = box.size
-	mi.mesh = bm
-	mi.material_override = mat
-	mi.transform = cxf
-	add_child(mi)
-	return Transform3D(basis, mid)
-
-
-## A link's deck from pa to pb, with a short wedge up onto it from each
-## roof (over the parapet lip), dressed by style.
-func _link_geometry(pa: Vector3, pb: Vector3, w: float, style: String) -> void:
-	var d := pb - pa
-	var flat := Vector3(d.x, 0.0, d.z)
-	var dir := flat.normalized()
-	var length := d.length()
-	var t := 0.9 if style != "narrow" else 0.6
-	var base: Color = {"bridge": Color(0.13, 0.135, 0.15), "road": Color(0.1, 0.1, 0.11), "ramp": Color(0.36, 0.36, 0.35),
-		"narrow": Color(0.16, 0.12, 0.1)}[style]
-	var bxf := _slab(pa, pb, w, t, _deck_mat(2, Vector2(w * 0.5, length * 0.5), base))
-	pieces.append({"type": "bridge", "xf": bxf, "half": Vector2(w * 0.5, length * 0.5), "flat": flat.length(), "style": style})
-	# Wedges from the roof (inside the lip) up to each end.
-	var wm := _metal(Color(0.3, 0.3, 0.32))
-	_slab(pa - dir * WEDGE_L - Vector3.UP * LIP, pa + dir * 0.05, w, 0.4, wm)
-	_slab(pb + dir * WEDGE_L - Vector3.UP * LIP, pb - dir * 0.05, w, 0.4, wm)
-	var basis := bxf.basis
-	var mid := bxf.origin
-	match style:
-		"bridge", "narrow":
-			var steel := _metal(Color(0.55, 0.16, 0.1) if style == "bridge" else Color(0.2, 0.24, 0.3))
-			for s in [-1.0, 1.0]:
-				_box_mesh(Vector3(0.5, 1.6, length), Transform3D(basis, mid + basis.x * s * (w * 0.5 - 0.35) - basis.y * (t + 0.8)), steel)
-			var n := int(length / 5.0)
-			for i in n:
-				var z := -length * 0.5 + (i + 0.5) * length / n
-				_box_mesh(Vector3(w - 0.8, 0.3, 0.3), Transform3D(basis, mid + basis.z * z - basis.y * (t + 1.3)), steel)
-		"road":
-			# Box girder under it, and lamp posts along both edges.
-			var conc := _metal(Color(0.5, 0.5, 0.48))
-			conc.metallic = 0.0
-			conc.roughness = 0.9
-			_box_mesh(Vector3(w * 0.6, 1.8, length), Transform3D(basis, mid - basis.y * (t + 0.9)), conc)
-			var lamp := _glow(Color(1.0, 0.85, 0.55), 2.0)
-			var post := _metal(Color(0.25, 0.26, 0.28))
-			var n2 := maxi(1, int(length / 18.0))
-			for i in n2:
-				var z := -length * 0.5 + (i + 0.5) * length / n2
-				for s in [-1.0, 1.0]:
-					var at: Vector3 = mid + basis.z * z + basis.x * s * (w * 0.5 + 0.25)
-					_box_mesh(Vector3(0.18, 4.0, 0.18), Transform3D(Basis(), at + Vector3.UP * 2.0), post)
-					_box_mesh(Vector3(0.5, 0.18, 0.9), Transform3D(Basis(), at + Vector3.UP * 4.0), lamp)
-		"ramp":
-			# A deep concrete spine with ribs: it reads as a climb.
-			var conc2 := _metal(Color(0.46, 0.46, 0.44))
-			conc2.metallic = 0.0
-			conc2.roughness = 0.9
-			_box_mesh(Vector3(w * 0.7, 2.4, length), Transform3D(basis, mid - basis.y * (t + 1.2)), conc2)
-			var n3 := int(length / 6.0)
-			for i in n3:
-				var z := -length * 0.5 + (i + 0.5) * length / n3
-				_box_mesh(Vector3(w, 0.5, 0.5), Transform3D(basis, mid + basis.z * z - basis.y * (t + 0.25)), conc2)
-	var glow := _glow(Color(1.0, 0.62, 0.12), 2.2)
-	for s in [-1.0, 1.0]:
-		_box_mesh(Vector3(0.18, 0.16, length), Transform3D(basis, mid + basis.x * s * (w * 0.5 + 0.05) - basis.y * 0.3), glow)
-
-
-## An elevated road with a gap in the middle: two halves, each ending in a
-## chevroned lip that rises toward the gap (the take-off going one way, the
-## landing ramp coming the other), warning posts either side.
-func _gap_geometry(pa: Vector3, pb: Vector3, w: float, li: int) -> void:
-	var d := pb - pa
-	var mid := (pa + pb) * 0.5
-	var u := d.normalized()
-	var e1 := mid - u * GAP * 0.5
-	var e2 := mid + u * GAP * 0.5
-	var m1 := e1 - u * GAP_LIP.x
-	var m2 := e2 + u * GAP_LIP.x
-	var base := Color(0.1, 0.1, 0.11)
-	for half_i in 2:
-		var a := pa if half_i == 0 else pb
-		var m := m1 if half_i == 0 else m2
-		var e := e1 if half_i == 0 else e2
-		var length := a.distance_to(m)
-		var xf := _slab(a, m, w, 0.9, _deck_mat(2, Vector2(w * 0.5, length * 0.5), base))
-		var whole := _slab_xf(a, e)
-		pieces.append({"type": "bridge", "xf": whole, "half": Vector2(w * 0.5, a.distance_to(e) * 0.5), "style": "gap",
-			"link": li, "flat": Vector2(e.x - a.x, e.z - a.z).length()})
-		var conc := _metal(Color(0.5, 0.5, 0.48))
-		conc.metallic = 0.0
-		conc.roughness = 0.9
-		_box_mesh(Vector3(w * 0.6, 1.8, length), Transform3D(xf.basis, xf.origin - xf.basis.y * 1.8), conc)
-		# The lip.
-		var lip := e + Vector3.UP * GAP_LIP.y
-		_slab(m - Vector3.UP * 0.02, lip, w, 1.2, _deck_mat(3, Vector2(w * 0.5, GAP_LIP.x * 0.5), Color(0.95, 0.6, 0.06)))
-		var side := Vector3(-u.z, 0.0, u.x).normalized()
-		for s in [-1.0, 1.0]:
-			_box_mesh(Vector3(0.25, 2.2, 0.25), Transform3D(Basis(), lip + side * s * (w * 0.5 + 0.2) + Vector3.UP * 1.1),
-				_glow(Color(1.0, 0.2, 0.1), 2.5))
-		_box_mesh(Vector3(w, 0.15, 0.25), Transform3D(Basis.looking_at(Vector3(u.x, 0.0, u.z).normalized(), Vector3.UP),
-			lip + Vector3.UP * 0.05), _glow(Color(1.0, 0.62, 0.12), 3.0))
-	var glow := _glow(Color(1.0, 0.62, 0.12), 2.2)
-	for half_i in 2:
-		var a2 := pa if half_i == 0 else pb
-		var e3 := e1 if half_i == 0 else e2
-		var bx := _slab_xf(a2, e3)
-		var ln := a2.distance_to(e3)
-		for s in [-1.0, 1.0]:
-			_box_mesh(Vector3(0.18, 0.16, ln), Transform3D(bx.basis, bx.origin + bx.basis.x * s * (w * 0.5 + 0.05) - bx.basis.y * 0.3), glow)
-	# Wedges from the roofs onto the road.
-	var dir := Vector3(d.x, 0.0, d.z).normalized()
-	var wm := _metal(Color(0.3, 0.3, 0.32))
-	_slab(pa - dir * WEDGE_L - Vector3.UP * LIP, pa + dir * 0.05, w, 0.4, wm)
-	_slab(pb + dir * WEDGE_L - Vector3.UP * LIP, pb - dir * 0.05, w, 0.4, wm)
-
-
-func _slab_xf(a: Vector3, b: Vector3) -> Transform3D:
-	return Transform3D(Basis.looking_at((b - a).normalized(), Vector3.UP), (a + b) * 0.5)
-
-
-## A jump: a chevroned kicker ending on the roof's edge, facing `dir`.
-func _kicker(edge: Vector3, dir: Vector3) -> void:
-	var a := edge - dir * KICK_L - Vector3.UP * LIP
-	var b := edge + Vector3.UP * KICK_H
-	var m := _deck_mat(3, Vector2(KICK_W * 0.5, KICK_L * 0.5), Color(0.95, 0.6, 0.06))
-	_slab(a, b, KICK_W, 1.2, m)
-	# A glowing lip on the takeoff edge.
-	var side := Vector3(-dir.z, 0.0, dir.x)
-	_box_mesh(Vector3(KICK_W, 0.15, 0.25), Transform3D(Basis.looking_at(dir, Vector3.UP), b + Vector3.UP * 0.05),
-		_glow(Color(1.0, 0.62, 0.12), 3.0))
-	for s in [-1.0, 1.0]:
-		_box_mesh(Vector3(0.2, 1.4, 0.2), Transform3D(Basis(), b + side * s * (KICK_W * 0.5) + Vector3.UP * 0.7),
-			_glow(Color(1.0, 0.2, 0.1), 2.5))
-
-
-## Amber glow strips just above the parapet round a battle roof, so the drop
-## reads at speed (the building itself is untouched).
-func _roof_edge_lights(xf: Transform3D, half: Vector2) -> void:
-	var glow := _glow(Color(1.0, 0.62, 0.12), 2.0)
-	for e in 4:
-		var horiz := e < 2
-		var s := 1.0 if e % 2 == 0 else -1.0
-		var size := Vector3(half.x * 2.0, 0.08, 0.12) if horiz else Vector3(0.12, 0.08, half.y * 2.0)
-		var lp := Vector3(0.0, LIP + 0.05, s * (half.y + 0.02)) if horiz else Vector3(s * (half.x + 0.02), LIP + 0.05, 0.0)
-		_box_mesh(size, Transform3D(xf.basis, xf * lp), glow)
-
-
 func _box_mesh(size: Vector3, xf: Transform3D, mat: Material) -> void:
 	var mi := MeshInstance3D.new()
 	var bm := BoxMesh.new()
@@ -1002,213 +243,6 @@ func _box_mesh(size: Vector3, xf: Transform3D, mat: Material) -> void:
 	mi.material_override = mat
 	mi.transform = xf
 	add_child(mi)
-
-
-## A candidate deck moved to height y.
-func _at_y(c: Array, y: float) -> Array:
-	var xf: Transform3D = c[2]
-	xf.origin.y = y
-	return [c[0], c[1], xf, c[3], y]
-
-
-func _mean_y(ys: Dictionary, set: Array) -> float:
-	var s := 0.0
-	for i in set:
-		s += float(ys[i])
-	return s / maxf(set.size(), 1)
-
-
-## Space above a deck (half extents, from y0 to y1 over its top) is empty.
-func _box_clear(grid: Dictionary, xf: Transform3D, half: Vector2, y0: float, y1: float, own: Array) -> bool:
-	for ix in 5:
-		for iz in 5:
-			var lp := Vector3(lerpf(-half.x, half.x, ix / 4.0), 0.0, lerpf(-half.y, half.y, iz / 4.0))
-			var p := xf * lp
-			for bd in grid.get(Vector2i(floori(p.x / 50.0), floori(p.z / 50.0)), []):
-				if own.any(func(o): return is_same(o, bd)):
-					continue
-				if _central_spire(bd, xf, half):
-					continue  # a mast through the middle of the deck: a pillar to fight round
-				for yy in [y0, (y0 + y1) * 0.5, y1]:
-					if layout.inside(bd, Vector3(p.x, xf.origin.y + yy, p.z), 0.5):
-						return false
-	return true
-
-
-## A thin spire standing in the middle of a deck (well clear of its edges).
-func _central_spire(bd: Dictionary, xf: Transform3D, half: Vector2) -> bool:
-	if bd["kind"] != "spire":
-		return false
-	var t: Array = bd["tiers"][0]
-	if maxf(float(t[2]) - float(t[0]), float(t[3]) - float(t[1])) > 9.0:
-		return false
-	var c: Vector2 = CityLayout.base_center(bd)
-	var lp := xf.affine_inverse() * Vector3(c.x, xf.origin.y, c.y)
-	return absf(lp.x) < half.x - 8.0 and absf(lp.z) < half.y - 8.0
-
-
-## Where a bridge from deck A to deck B leaves each deck (1.5 m inside it).
-func _bridge_ends(A: Array, B: Array) -> Array:
-	var pa := _edge_point(A[2], A[3], (B[2] as Transform3D).origin)
-	var pb := _edge_point(B[2], B[3], (A[2] as Transform3D).origin)
-	return [pa, pb]
-
-
-func _edge_point(xf: Transform3D, half: Vector2, toward: Vector3, inset := 1.5) -> Vector3:
-	var d := toward - xf.origin
-	d.y = 0.0
-	d = d.normalized()
-	var ld := xf.basis.inverse() * d
-	var tx := half.x / maxf(absf(ld.x), 0.001)
-	var tz := half.y / maxf(absf(ld.z), 0.001)
-	var t := minf(tx, tz) - inset
-	return xf.origin + d * t
-
-
-func _bridge_ok(grid: Dictionary, A: Array, B: Array) -> bool:
-	var ends := _bridge_ends(A, B)
-	var pa: Vector3 = ends[0]
-	var pb: Vector3 = ends[1]
-	var flat := Vector2(pb.x - pa.x, pb.z - pa.z).length()
-	if flat < 4.0 or absf(pb.y - pa.y) / flat > 0.2:
-		return false
-	# The open span (between the two decks) must be clear of every building.
-	var dir := (pb - pa).normalized()
-	var side := Vector3(-dir.z, 0.0, dir.x).normalized()
-	var n := int(flat / 2.0) + 1
-	for i in n + 1:
-		var p := pa.lerp(pb, float(i) / n)
-		for s: float in [-0.5, 0.0, 0.5]:
-			var q := p + side * BRIDGE_W * s
-			for bd in grid.get(Vector2i(floori(q.x / 50.0), floori(q.z / 50.0)), []):
-				if is_same(bd, A[0]) or is_same(bd, B[0]):
-					continue
-				for yy: float in [-1.5, 1.0, 5.0]:
-					if layout.inside(bd, Vector3(q.x, q.y + yy, q.z), 0.5):
-						return false
-	return true
-
-
-func _deck_geometry(xf: Transform3D, half: Vector2, stilt: float) -> void:
-	var size := Vector3(half.x * 2.0, DECK_T, half.y * 2.0)
-	var cxf := Transform3D(xf.basis, xf.origin - Vector3.UP * DECK_T * 0.5)
-	var cs := CollisionShape3D.new()
-	var box := BoxShape3D.new()
-	box.size = size
-	cs.shape = box
-	cs.transform = cxf
-	_body.add_child(cs)
-	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = size
-	mi.mesh = bm
-	mi.material_override = _deck_mat(1, half)
-	mi.transform = cxf
-	add_child(mi)
-	# Steel frame down to the roof: four legs and cross beams (inset, so a
-	# car going over the edge clears it).
-	var legs := Vector2(half.x - DECK_MARGIN - 1.0, half.y - DECK_MARGIN - 1.0)
-	var steel := _metal(Color(0.2, 0.21, 0.23))
-	for sx in [-1.0, 1.0]:
-		for sz in [-1.0, 1.0]:
-			var leg := MeshInstance3D.new()
-			var lm := BoxMesh.new()
-			lm.size = Vector3(0.7, stilt + 1.0, 0.7)
-			leg.mesh = lm
-			leg.material_override = steel
-			leg.transform = Transform3D(xf.basis, xf * Vector3(sx * legs.x, -(stilt + 1.0) * 0.5, sz * legs.y))
-			add_child(leg)
-	# Ring beams every 6 m down a tall frame.
-	var yb := -6.0
-	while yb > -stilt + 1.0:
-		for e in 4:
-			var horiz := e < 2
-			var s := 1.0 if e % 2 == 0 else -1.0
-			var beam := MeshInstance3D.new()
-			var bmm := BoxMesh.new()
-			bmm.size = Vector3(legs.x * 2.0, 0.45, 0.45) if horiz else Vector3(0.45, 0.45, legs.y * 2.0)
-			beam.mesh = bmm
-			beam.material_override = steel
-			var lp := Vector3(0.0, yb, s * legs.y) if horiz else Vector3(s * legs.x, yb, 0.0)
-			beam.transform = Transform3D(xf.basis, xf * lp)
-			add_child(beam)
-		yb -= 6.0
-	var under := MeshInstance3D.new()
-	var um := BoxMesh.new()
-	um.size = Vector3(half.x * 2.0 - 1.0, 0.6, half.y * 2.0 - 1.0)
-	under.mesh = um
-	under.material_override = steel
-	under.transform = Transform3D(xf.basis, xf.origin - Vector3.UP * (DECK_T + 0.3))
-	add_child(under)
-	# Edge lights.
-	var glow := _glow(Color(1.0, 0.62, 0.12), 2.2)
-	for e in 4:
-		var horiz := e < 2
-		var s := 1.0 if e % 2 == 0 else -1.0
-		var strip := MeshInstance3D.new()
-		var sm := BoxMesh.new()
-		sm.size = Vector3(half.x * 2.0 + 0.2, 0.18, 0.2) if horiz else Vector3(0.2, 0.18, half.y * 2.0 + 0.2)
-		strip.mesh = sm
-		strip.material_override = glow
-		var lp := Vector3(0.0, -0.35, s * (half.y + 0.05)) if horiz else Vector3(s * (half.x + 0.05), -0.35, 0.0)
-		strip.transform = Transform3D(xf.basis, xf * lp)
-		add_child(strip)
-
-
-func _bridge_geometry(pa: Vector3, pb: Vector3) -> void:
-	var d := pb - pa
-	var flat := Vector3(d.x, 0.0, d.z)
-	var length := d.length()
-	var basis := Basis.looking_at(d.normalized(), Vector3.UP)
-	# Bridge: local -Z along the span; top surface through pa..pb.
-	var mid := (pa + pb) * 0.5
-	var bxf := Transform3D(basis, mid)
-	pieces.append({"type": "bridge", "xf": bxf, "half": Vector2(BRIDGE_W * 0.5, length * 0.5), "flat": flat.length()})
-	var t := 0.8
-	var cxf := Transform3D(basis, mid - basis.y * t * 0.5)
-	var cs := CollisionShape3D.new()
-	var box := BoxShape3D.new()
-	box.size = Vector3(BRIDGE_W, t, length)
-	cs.shape = box
-	cs.transform = cxf
-	_body.add_child(cs)
-	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3(BRIDGE_W, t, length)
-	mi.mesh = bm
-	mi.material_override = _deck_mat(2, Vector2(BRIDGE_W * 0.5, length * 0.5))
-	mi.transform = cxf
-	add_child(mi)
-	# Girders under each edge, a truss of diagonals between them.
-	var steel := _metal(Color(0.55, 0.16, 0.1))
-	for s in [-1.0, 1.0]:
-		var g := MeshInstance3D.new()
-		var gm := BoxMesh.new()
-		gm.size = Vector3(0.5, 1.6, length)
-		g.mesh = gm
-		g.material_override = steel
-		g.transform = Transform3D(basis, mid + basis.x * s * (BRIDGE_W * 0.5 - 0.35) - basis.y * (t + 0.8))
-		add_child(g)
-	var n := int(length / 5.0)
-	for i in n:
-		var z := -length * 0.5 + (i + 0.5) * length / n
-		var cb := MeshInstance3D.new()
-		var cm := BoxMesh.new()
-		cm.size = Vector3(BRIDGE_W - 0.8, 0.3, 0.3)
-		cb.mesh = cm
-		cb.material_override = steel
-		cb.transform = Transform3D(basis, mid + basis.z * z - basis.y * (t + 1.3))
-		add_child(cb)
-	var glow := _glow(Color(1.0, 0.62, 0.12), 2.2)
-	for s in [-1.0, 1.0]:
-		var strip := MeshInstance3D.new()
-		var sm := BoxMesh.new()
-		sm.size = Vector3(0.18, 0.16, length)
-		strip.mesh = sm
-		strip.material_override = glow
-		strip.transform = Transform3D(basis, mid + basis.x * s * (BRIDGE_W * 0.5 + 0.05) - basis.y * 0.3)
-		add_child(strip)
-
 
 # ------------------------------------------------------------------ materials
 
@@ -1406,111 +440,13 @@ func deck_of(p: Vector3) -> int:
 	return best
 
 
-## First link to take from deck a toward deck b: [entry, exit, style], or []
-## if same deck / no route. Jumps are one way (from the higher roof) and
-## count a little longer than a bridge (they can go wrong).
-func route(a: int, b: int) -> Array:
-	if a == b:
-		return []
-	var dist := {a: 0.0}
-	var prev := {}
-	var open := [a]
-	while not open.is_empty():
-		open.sort_custom(func(x, y): return dist[x] < dist[y])
-		var c: int = open.pop_front()
-		if c == b:
-			break
-		for li in links.size():
-			if _gone_links.has(li):
-				continue
-			var l: Array = links[li]
-			var di := decks.find(l[0])
-			var dj := decks.find(l[1])
-			var oneway: bool = l.size() > 6 and l[6]
-			var cost := 1.4 if (l.size() > 5 and l[5] == "jump") else 1.0
-			for pair in ([[di, dj]] if oneway else [[di, dj], [dj, di]]):
-				if pair[0] != c:
-					continue
-				var nd: float = dist[c] + cost
-				if nd < float(dist.get(pair[1], INF)):
-					dist[pair[1]] = nd
-					prev[pair[1]] = [c, li, pair[0] == di]
-					if not (pair[1] in open):
-						open.append(pair[1])
-	if not prev.has(b):
-		return []
-	var step := b
-	while (prev[step] as Array)[0] != a:
-		step = (prev[step] as Array)[0]
-	var pv: Array = prev[step]
-	var l2: Array = links[pv[1]]
-	var style: String = l2[5] if l2.size() > 5 else "bridge"
-	return [l2[3], l2[4], style] if pv[2] else [l2[4], l2[3], style]
-
-
 ## Start grid: ten slots spread over the arena, facing inward.
 func slots() -> Array:
 	var out: Array = []
-	if kind == Kind.SKY:
-		for i in N_CARS:
-			var a := TAU * i / N_CARS + PI * 0.5
-			var p := centre + Vector3(cos(a), 0.0, sin(a)) * SKY_R * 0.62 + Vector3.UP * 0.6
-			out.append(Transform3D(Basis.looking_at((centre - p) * Vector3(1, 0, 1), Vector3.UP), p))
-		return out
-	if not _slots.is_empty():
-		return _slots
-	# Rooftops: open spots on each deck (clear of masts and roof plant, well
-	# apart), dealt round the decks in turn.
-	var grid := layout._building_grid()
-	var free: Array = []
-	for k in decks.size():
-		var pc: Dictionary = pieces[decks[k]]
-		var xf: Transform3D = pc["xf"]
-		var half: Vector2 = pc["half"]
-		var spots: Array = []
-		for ix in 5:
-			for iz in 5:
-				var lp := Vector3(lerpf(-half.x + 4.5, half.x - 4.5, ix / 4.0), 0.6, lerpf(-half.y + 4.5, half.y - 4.5, iz / 4.0))
-				var p := xf * lp
-				var ok := true
-				for bd in grid.get(Vector2i(floori(p.x / 50.0), floori(p.z / 50.0)), []):
-					if pc.has("b") and is_same(bd, pc["b"]):
-						continue   # (the roof we're standing on)
-					if layout.inside(bd, p + Vector3.UP * 0.8, 3.2):
-						ok = false
-						break
-				# Really open, flat roof there (roof huts and plant boxes belong
-				# to the building itself, so ask the physics).
-				if ok and is_inside_tree():
-					ok = _slot_open(p, xf)
-				# Clear of link ends and kickers on this roof.
-				for l in links:
-					for e: Vector3 in [l[3], l[4]]:
-						if Vector2(e.x - p.x, e.z - p.z).length() < 7.0 and absf(e.y - p.y) < 4.0:
-							ok = false
-				if ok:
-					spots.append(p)
-		spots.sort_custom(func(a, b): return a.distance_to(xf.origin) > b.distance_to(xf.origin))
-		free.append(spots)
-	var k2 := 0
-	var guard := 0
-	while out.size() < N_CARS and guard < 400:
-		guard += 1
-		var spots: Array = free[k2 % free.size()]
-		var dk: Transform3D = pieces[decks[k2 % free.size()]]["xf"]
-		k2 += 1
-		for si in spots.size():
-			var p: Vector3 = spots[si]
-			if out.any(func(x): return (x as Transform3D).origin.distance_to(p) < 7.5):
-				continue
-			spots.remove_at(si)
-			var look := dk.origin - p
-			look.y = 0.0
-			if look.length() < 0.5:
-				look = -dk.basis.z
-			out.append(Transform3D(Basis.looking_at(look.normalized(), Vector3.UP), p))
-			break
-	_slots = out
+	for i in N_CARS:
+		var a := TAU * i / N_CARS + PI * 0.5
+		var p := centre + Vector3(cos(a), 0.0, sin(a)) * SKY_R * 0.62 + Vector3.UP * 0.6
+		out.append(Transform3D(Basis.looking_at((centre - p) * Vector3(1, 0, 1), Vector3.UP), p))
 	return out
 
 
@@ -1644,20 +580,9 @@ func _physics_process(dt: float) -> void:
 		var ot: float = c.get_meta("off_t", 0.0)
 		ot = ot + dt if off else 0.0
 		c.set_meta("off_t", ot)
-		if kind == Kind.ROOFTOPS:
-			# Out: off every roof and link and KO_FALL under the level it was on
-			# (or under the lowest surface close by: a jump to a lower roof is
-			# fine), or off them for KO_OFF_T s (on a ledge or a setback roof).
-			if not off:
-				c.set_meta("level", _top_y(cp))
-				c.set_meta("edge_at", cp)
-			var ref: float = c.get_meta("level", floor_y)
-			if off:
-				ref = minf(ref, _lowest_near(cp, 12.0))
-			if cp.y < floor_y - KO_DROP or (off and (cp.y < ref - KO_FALL or ot > KO_OFF_T)):
-				_knock_out(c)
-				continue
-		elif cp.y < floor_y - KO_DROP or (off and ot > 1.2 and cp.y < floor_y - 1.0):
+		if not off:
+			c.set_meta("edge_at", cp)
+		if cp.y < floor_y - KO_DROP or (off and ot > 1.2 and cp.y < floor_y - 1.0):
 			# Out: well under the deck, or off it for a moment and below it.
 			_knock_out(c)
 			continue
@@ -1686,20 +611,6 @@ func _slot_open(p: Vector3, xf: Transform3D) -> bool:
 	sq.transform = Transform3D(xf.basis, Vector3(p.x, xf.origin.y + 1.1, p.z))
 	sq.collision_mask = 1 | (1 << 7)
 	return space.intersect_shape(sq, 1).is_empty()
-
-
-## Lowest surface top within r m (horizontally) of p, or INF.
-func _lowest_near(p: Vector3, r: float) -> float:
-	var lo := INF
-	for pc in pieces:
-		var xf: Transform3D = pc["xf"]
-		var half: Vector2 = pc["half"]
-		var lp := xf.affine_inverse() * Vector3(p.x, xf.origin.y, p.z)
-		if absf(lp.x) < half.x + r and absf(lp.z) < half.y + r:
-			var q := xf * Vector3(clampf(lp.x, -half.x, half.x), 0.0, clampf(lp.z, -half.y, half.y))
-			lo = minf(lo, q.y)
-	return lo
-
 
 func _knock_out(c: Car) -> void:
 	alive.erase(c)
@@ -1780,11 +691,6 @@ func _process(dt: float) -> void:
 			cars.erase(c)
 			c.queue_free()
 			_fallen.remove_at(i)
-		elif f.size() < 3 and f[1] > 0.6 and kind == Kind.ROOFTOPS and c.linear_velocity.y > -3.0 \
-				and c.global_position.y < floor_y - KO_FALL - 4.0:
-			# It hit something far below (the street, a lower roof): a crash.
-			f.append(true)
-			crashed_down.emit(c, c.global_position)
 
 
 # ------------------------------------------------------------------ hazards
@@ -1799,39 +705,16 @@ func shove_mult(by: Car, victim: Car) -> float:
 
 
 func _hazards() -> void:
-	if kind == Kind.SKY:
-		if _stage >= COLLAPSE_AT.size():
-			return
-		var t_fall: float = COLLAPSE_AT[_stage]
-		if time >= t_fall - WARN_T and _warned < _stage:
-			_warned = _stage
-			_sky_top_mat.set_shader_parameter("doom_r", COLLAPSE_R[_stage])
-			alert.emit("THE EDGE IS GOING  ·  GET TO THE MIDDLE", true)
-		if time >= t_fall:
-			_collapse_sky(_stage)
-			_stage += 1
-	else:
-		if time < SUDDEN_T - WARN_T:
-			return
-		if not sudden_death and _warned < 0:
-			_warned = 0
-			alert.emit("SUDDEN DEATH IN %d  ·  THE BRIDGES ARE RIGGED" % int(WARN_T), true)
-		if time >= SUDDEN_T and not sudden_death:
-			sudden_death = true
-			_next_link_t = time
-			alert.emit("SUDDEN DEATH  ·  HITS ×%.1f" % SUDDEN_PUSH, false)
-		if sudden_death and time >= _next_link_t:
-			_next_link_t = time + LINK_EVERY
-			_pending_link = _pick_link()
-			if _pending_link >= 0:
-				_pending_t = time + LINK_WARN
-				_link_strobe(_pending_link, 1.0)
-				alert.emit("BRIDGE GOING  ·  GET OFF IT", true)
-		if _pending_link >= 0 and time >= _pending_t:
-			var li := _pending_link
-			_pending_link = -1
-			_link_strobe(li, 0.0)
-			_blow(li)
+	if _stage >= COLLAPSE_AT.size():
+		return
+	var t_fall: float = COLLAPSE_AT[_stage]
+	if time >= t_fall - WARN_T and _warned < _stage:
+		_warned = _stage
+		_sky_top_mat.set_shader_parameter("doom_r", COLLAPSE_R[_stage])
+		alert.emit("THE EDGE IS GOING  ·  GET TO THE MIDDLE", true)
+	if time >= t_fall:
+		_collapse_sky(_stage)
+		_stage += 1
 
 
 ## The band outside COLLAPSE_R[stage] drops off the disc: collision, deck,
@@ -1888,87 +771,6 @@ func _set_sky_radius(r: float) -> void:
 	var k := r / SKY_R
 	_sky_under.scale = Vector3(k, k, k)
 
-
-## Roofs with a car on them (the fight has to stay reachable).
-func occupied_decks() -> Array:
-	var occ: Array = []
-	for c: Car in alive:
-		if is_instance_valid(c):
-			var d := deck_of(c.global_position)
-			if not d in occ:
-				occ.append(d)
-	return occ
-
-
-## Blows a link whose loss still leaves every roof with a car on it
-## reachable from the others (empty roofs can be cut off), the busiest
-## first: it's where the fight is.
-func _blow_link() -> void:
-	var li := _pick_link()
-	if li >= 0:
-		_blow(li)
-
-
-func _pick_link() -> int:
-	var best := -1
-	var best_n := -1
-	var occ := occupied_decks()
-	for li in _link_parts.keys():
-		if _gone_links.has(li):
-			continue
-		_gone_links[li] = true
-		var ok := true
-		for a in occ:
-			for b in occ:
-				if a != b and route(a, b).is_empty():
-					ok = false
-					break
-			if not ok:
-				break
-		_gone_links.erase(li)
-		if not ok:
-			continue
-		var n := 0
-		for c: Car in alive:
-			if is_instance_valid(c) and int(_link_parts[li]["pieces"].find(piece_at(c.global_position))) >= 0:
-				n += 1
-		var l: Array = links[li]
-		var mid := ((l[3] as Vector3) + (l[4] as Vector3)) * 0.5
-		var near := 0
-		for c: Car in alive:
-			if is_instance_valid(c) and c.global_position.distance_to(mid) < 30.0:
-				near += 1
-		var sc := n * 10 + near
-		if sc > best_n:
-			best_n = sc
-			best = li
-	return best
-
-
-## The link's deck strobes red (on 1, off 0).
-func _link_strobe(li: int, on: float) -> void:
-	for m in _link_parts[li]["meshes"]:
-		var mi := m[0] as MeshInstance3D
-		if mi and mi.material_override is ShaderMaterial and (mi.material_override as ShaderMaterial).shader == _shader:
-			(mi.material_override as ShaderMaterial).set_shader_parameter("doom_all", on)
-
-
-func _blow(best: int) -> void:
-	_gone_links[best] = true
-	var parts: Dictionary = _link_parts[best]
-	for pi in parts["pieces"]:
-		pieces[pi]["gone"] = true
-	for cs: CollisionShape3D in parts["shapes"]:
-		cs.set_deferred("disabled", true)
-	for m in parts["meshes"]:
-		var node: Node3D = m[0]
-		_debris.append([node, Vector3(rng.randf_range(-1, 1), rng.randf_range(-0.5, 1.5), rng.randf_range(-1, 1)),
-			Vector3(rng.randf_range(-1, 1), 0.0, rng.randf_range(-1, 1)).normalized(), rng.randf_range(0.2, 0.8), 0.0, true])
-	var l2: Array = links[best]
-	alert.emit("BRIDGE DOWN", false)
-	crashed_down.emit(null, ((l2[3] as Vector3) + (l2[4] as Vector3)) * 0.5)
-
-
 func _update_debris(dt: float) -> void:
 	for i in range(_debris.size() - 1, -1, -1):
 		var d: Array = _debris[i]
@@ -1999,23 +801,9 @@ func _restore() -> void:
 		if is_instance_valid(d[0]) and not d[5]:
 			(d[0] as Node).queue_free()
 	_debris.clear()
-	if kind == Kind.SKY and not pieces.is_empty():
+	if not pieces.is_empty():
 		pieces[0]["half"] = Vector2(SKY_R, SKY_R)
 		_set_sky_radius(SKY_R)
-	for li in _gone_links.keys():
-		var parts: Dictionary = _link_parts[li]
-		for pi in parts["pieces"]:
-			pieces[pi].erase("gone")
-		for cs: CollisionShape3D in parts["shapes"]:
-			cs.disabled = false
-		for m in parts["meshes"]:
-			var node: Node3D = m[0]
-			node.transform = m[1]
-			node.visible = true
-	_gone_links.clear()
-	if _pending_link >= 0:
-		_link_strobe(_pending_link, 0.0)
-	_pending_link = -1
 
 
 ## A rival's brain: who to hit, how to get there, and not driving off.
@@ -2029,11 +817,8 @@ class Bot:
 	var idle := 0.0
 	var _think := 0.0
 	var _upside := 0.0
-	var _wp_exit := Vector3.INF     # mid-bridge: where we're heading
 	var _charge := 0.0              # committed to a hit (edge sense off)
 	var _room := 45.0  # deck left ahead (m)
-	var _jump_t := 0.0              # committed to a jump: flat out, no edge sense
-	var _jump_to := Vector3.INF
 	var _room_t := 0.0
 	var dodge_skill := 0.6          # chance of reading a charge in time
 	var _dodge_t := 0.0
@@ -2094,76 +879,6 @@ class Bot:
 		var tp := target.global_position
 		var aim := tp
 		var vel := target.linear_velocity
-		# Rooftops: get onto the target's deck by the bridges.
-		if arena.kind == Kind.ROOFTOPS and _jump_t > 0.0:
-			# Mid-jump: straight at the landing, foot down, until we're down on it.
-			_jump_t -= dt
-			var landed := _jump_t < 2.2 and car.wheels_on_ground > 0 and arena.piece_at(pos) >= 0 \
-				and Vector2(pos.x - _jump_to.x, pos.z - _jump_to.z).length() < 14.0
-			if landed or _jump_t <= 0.0:
-				_jump_t = 0.0
-			else:
-				drv.direct_target = _jump_to
-				drv.direct_vel = Vector3.ZERO
-				drv.speed_cap = 60.0
-				drv.update(dt, space)
-				car.throttle = 1.0
-				car.brake = 0.0
-				car.handbrake = false
-				return
-		if arena.kind == Kind.ROOFTOPS:
-			var here := arena.piece_at(pos)
-			var on_bridge: bool = here >= 0 and arena.pieces[here]["type"] == "bridge"
-			if on_bridge and _wp_exit == Vector3.INF and arena.pieces[here].get("style", "") == "gap":
-				# On a jump road with no plan (knocked onto it): go for the
-				# end we're facing, flat out over the gap.
-				var lk: Array = arena.links[int(arena.pieces[here]["link"])]
-				var f3 := -car.global_basis.z
-				var to_b := (lk[4] as Vector3) - pos
-				var end: Vector3 = lk[4] if f3.dot(to_b) > 0.0 else lk[3]
-				var ax := end - pos
-				ax.y = 0.0
-				_jump_t = 2.5 + ax.length() / 12.0
-				_jump_to = end + ax.normalized() * 6.0
-				_wp_exit = _jump_to
-			var my_deck := arena.deck_of(pos)
-			var their := arena.deck_of(tp)
-			if on_bridge and _wp_exit != Vector3.INF:
-				aim = _wp_exit
-				vel = Vector3.ZERO
-			elif my_deck != their:
-				var r := arena.route(my_deck, their)
-				if not r.is_empty():
-					var entry: Vector3 = r[0]
-					var exit: Vector3 = r[1]
-					var style: String = r[2] if r.size() > 2 else "bridge"
-					var axis := (exit - entry)
-					axis.y = 0.0
-					axis = axis.normalized()
-					# Line up on the link before committing to it (a long, straight
-					# run-up for a jump; tight for a narrow crossing).
-					var jumpy := style == "jump" or style == "gap"
-					var back := 4.0 if style == "jump" else (14.0 if style == "gap" else (10.0 if style == "narrow" else 6.0))
-					var tol := 1.3 if jumpy else (0.9 if style == "narrow" else 2.5)
-					var approach := entry - axis * back
-					var along := (pos - entry).dot(axis)
-					var lat := (pos - entry) - axis * along
-					lat.y = 0.0
-					var fwd2 := -car.global_basis.z
-					fwd2.y = 0.0
-					var facing := fwd2.normalized().dot(axis) > (0.95 if jumpy else 0.7)
-					if lat.length() < tol and along > -(back + 3.0) and facing:
-						aim = exit + axis * 4.0
-						_wp_exit = exit + axis * 4.0
-						if jumpy:
-							_jump_t = 3.2 if style == "jump" else 2.5 + Vector2(exit.x - entry.x, exit.z - entry.z).length() / 12.0
-							_jump_to = exit + axis * 6.0
-					else:
-						aim = approach if along < -back * 0.5 or lat.length() > tol * 2.0 else entry
-						_wp_exit = Vector3.INF
-					vel = Vector3.ZERO
-			else:
-				_wp_exit = Vector3.INF
 		# Hit them toward the drop: get round to the inside of a target near
 		# an edge first, then drive through it outward.
 		if aim == tp and smart:
@@ -2343,12 +1058,6 @@ class Bot:
 				d *= 0.6
 			if arena.powerups and arena.powerups.left(c, "shield") > 0.0:
 				d *= 1.6
-			# Rooftops: nobody chases a car on a roof there's no way to.
-			if arena.kind == Kind.ROOFTOPS and not arena._gone_links.is_empty():
-				var md := arena.deck_of(pos)
-				var td := arena.deck_of(c.global_position)
-				if md != td and arena.route(md, td).is_empty():
-					continue
 			# Spread out: a car already being hunted by two others is less appealing.
 			var hunters := 0
 			for b: Bot in arena.bots.values():

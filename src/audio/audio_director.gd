@@ -11,6 +11,11 @@ extends Node
 ##  * One-shots: crashes (heavy/light by impact), glass, landings, tyre pop,
 ##    nitro, chimes for score events, the BUSTED sting. 3-D one-shots for
 ##    crashes between other cars near the camera.
+##  * Ear pass (2026-12-11): sirens are rounder and quieter, muffled with
+##    distance (attenuation filter), and ease down by up to 6 dB over a
+##    long chase (`_siren_fatigue`) so they stay information, not noise;
+##    a new or much closer unit brings them back up. Squeal/scrape capped
+##    lower, and a gentle EQ on the SFX bus trims 3-10 kHz glare.
 ##  * Music: a pulse bed and an intensity stem crossfaded by heat.
 ##  * Next-gen pass (2026-12-04): a torque-cut dip on every upshift, a rough
 ##    wavering note as the engine takes damage or boils, tyre hiss on wet
@@ -57,6 +62,9 @@ var _room := 0.0               # 0 open sky .. 1 enclosed (under a deck / canyon
 var _room_t := 0.0
 var _room_fx: AudioEffectReverb
 var _ray := PhysicsRayQueryParameters3D.new()
+var _siren_fatigue := 0.0      # seconds of continuous sirens (capped)
+var _siren_quiet := 0.0        # seconds with no siren playing
+var _siren_near := 1e9         # nearest unit's distance last frame
 
 
 func _ready() -> void:
@@ -85,11 +93,14 @@ func _ready() -> void:
 		var s := AudioStreamPlayer3D.new()
 		s.bus = "SFX"
 		s.stream = _loop("siren_wail" if i % 2 == 0 else "siren_yelp")
-		s.unit_size = 22.0
-		s.max_distance = 420.0
+		s.unit_size = 16.0
+		s.max_distance = 380.0
 		s.doppler_tracking = AudioStreamPlayer3D.DOPPLER_TRACKING_PHYSICS_STEP
 		s.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
-		s.volume_db = -4.0
+		# Distant sirens lose their edge, like they do across a real city.
+		s.attenuation_filter_cutoff_hz = 2600.0
+		s.attenuation_filter_db = -18.0
+		s.volume_db = -10.0
 		add_child(s)
 		_sirens.append(s)
 		_siren_owner.append(null)
@@ -148,6 +159,11 @@ func _buses() -> void:
 		comp.threshold = -14.0
 		comp.ratio = 3.0
 		AudioServer.add_bus_effect(AudioServer.get_bus_index("SFX"), comp)
+		# Ear-friendly top: a little off the presence and air bands.
+		var eq := AudioEffectEQ6.new()
+		eq.set_band_gain_db(4, -3.0)   # 3.2 kHz
+		eq.set_band_gain_db(5, -2.0)   # 10 kHz
+		AudioServer.add_bus_effect(AudioServer.get_bus_index("SFX"), eq)
 	if AudioServer.get_bus_index("Room") < 0:
 		AudioServer.add_bus()
 		var ri := AudioServer.bus_count - 1
@@ -319,15 +335,15 @@ func _process(dt: float) -> void:
 	for i in 4:
 		slip = maxf(slip, player.wheel_slip[i])
 	var sp := player.speed
-	_set_loop("tyre_squeal", -80.0 if paused or slip < 0.25 or sp < 6.0 else lerpf(-18.0, -4.0, slip), k, lerpf(0.9, 1.1, clampf(sp / 50.0, 0.0, 1.0)))
+	_set_loop("tyre_squeal", -80.0 if paused or slip < 0.25 or sp < 6.0 else lerpf(-22.0, -9.0, slip), k, lerpf(0.9, 1.1, clampf(sp / 50.0, 0.0, 1.0)))
 	_set_loop("tyre_scrub", -80.0 if paused or slip < 0.15 else lerpf(-24.0, -10.0, slip), k)
 	_set_loop("wind", -80.0 if paused else lerpf(-40.0, -6.0, clampf(sp / 60.0, 0.0, 1.0)), k, lerpf(0.8, 1.3, clampf(sp / 60.0, 0.0, 1.0)))
-	_set_loop("scrape", -80.0 if paused or player.scraping < 0.1 or sp < 3.0 else lerpf(-16.0, -4.0, player.scraping), k * 2.0)
+	_set_loop("scrape", -80.0 if paused or player.scraping < 0.1 or sp < 3.0 else lerpf(-20.0, -9.0, player.scraping), k * 2.0)
 	var wet := clampf(CarVisual.visible_wetness, 0.0, 1.0)
 	_set_loop("wet_hiss", -80.0 if paused or wet < 0.05 or sp < 2.0 else lerpf(-34.0, -13.0, clampf(sp / 40.0, 0.0, 1.0)) + linear_to_db(wet),
 		k, lerpf(1.35, 1.9, clampf(sp / 50.0, 0.0, 1.0)))
 	_set_loop("city_ambience", -14.0 if not paused else -30.0, k)
-	_police_audio()
+	_police_audio(dt)
 	# Music: heat drives the intensity stem.
 	var heat: int = director.level() if director and director.active else 1
 	var want := 0.0 if menu_mode else clampf((heat - 1) / 3.0, 0.0, 1.0)
@@ -351,7 +367,7 @@ func _set_loop(name: String, db: float, k: float, pitch := 1.0) -> void:
 	p.pitch_scale = pitch
 
 
-func _police_audio() -> void:
+func _police_audio(dt := 0.016) -> void:
 	if director == null:
 		return
 	var cam := get_viewport().get_camera_3d()
@@ -364,6 +380,21 @@ func _police_audio() -> void:
 		if u.car and u.alive():
 			cars.append(u.car)
 	cars.sort_custom(func(a, b): return a.global_position.distance_squared_to(cp) < b.global_position.distance_squared_to(cp))
+	# Siren fatigue: after a while the ear has the message, so the sirens
+	# settle up to 6 dB lower. A unit arriving much closer resets it, and a
+	# few seconds of quiet clears it.
+	var near := 1e9 if cars.is_empty() else (cars[0] as Car).global_position.distance_to(cp)
+	if cars.is_empty():
+		_siren_quiet += dt
+		if _siren_quiet > 4.0:
+			_siren_fatigue = 0.0
+	else:
+		_siren_quiet = 0.0
+		if near < 25.0 and _siren_near > 60.0:
+			_siren_fatigue = minf(_siren_fatigue, 6.0)
+		_siren_fatigue = minf(_siren_fatigue + dt, 40.0)
+	_siren_near = near
+	var settle := -6.0 * smoothstep(8.0, 40.0, _siren_fatigue)
 	for i in SIRENS:
 		var s := _sirens[i]
 		if i < cars.size():
@@ -372,7 +403,7 @@ func _police_audio() -> void:
 			if not s.playing:
 				s.play(randf() * 3.0)
 			# More units: each one a little quieter (keeps the mix clean).
-			s.volume_db = -3.0 - i * 2.5
+			s.volume_db = -9.0 - i * 3.5 + settle
 			if i < 3:
 				(c.visual as CarVisual).set_beacon_lights(true)
 		elif s.playing:

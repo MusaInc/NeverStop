@@ -79,7 +79,8 @@ void fragment() {
 	ALBEDO = c;
 	ROUGHNESS = 0.5;
 	SPECULAR = 0.45;
-	EMISSION = edge.rgb * em * 1.6 + flash_col.rgb * flash * 0.8;
+	// After dark the stage is floodlit: the deck carries a little of its own colour.
+	EMISSION = edge.rgb * em * 1.6 + flash_col.rgb * flash * 0.8 + c * glow * 0.16;
 }
 """
 

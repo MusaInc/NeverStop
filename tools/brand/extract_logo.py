@@ -1,13 +1,12 @@
 """Transparent variants of the supplied NEVER STOP logo (assets/brand/ns_logo_master.jpg).
 
-The artwork is silver lettering and a red slash on near-black with fog and a
-wet-road reflection. Nothing is redrawn: alpha comes from the pixels (silver =
+The artwork is white/silver lettering and a red swoosh on black. Nothing is redrawn: alpha comes from the pixels (silver =
 brightness, red = how much red exceeds green/blue), colour is un-multiplied
 from the black, and each piece is cropped to its own bounds.
 
   python tools/brand/extract_logo.py   (needs Pillow + numpy)
 Writes assets/brand/ns_logo.png (full lock-up), ns_mark.png (NS),
-ns_wordmark.png (NEVER STOP with its red rules), icon_1024.png (app icon).
+(ns_wordmark.png is no longer in the artwork; the icon comes from whiten_mark.py).
 """
 import sys, os
 import numpy as np
@@ -61,15 +60,12 @@ def piece(y0, y1, name, pad=10):
     print(name, rgba.shape[1], "x", rgba.shape[0], "from y", y0 + ya, "-", y0 + yb, "x", x0, "-", x1)
 
 
-# Rows: the NS mark sits above ~y 700, the wordmark and its rules below it,
-# the reflection starts ~y 830 (excluded).
-rows = alpha[:, :].max(axis=1)
-mark_rows = np.nonzero(rows[:700] > 0.5)[0]
-word_rows = np.nonzero(rows[690:830] > 0.5)[0] + 690
-print("mark rows", mark_rows.min(), mark_rows.max(), "word rows", word_rows.min(), word_rows.max())
-piece(mark_rows.min() - 30, mark_rows.max() + 20, "ns_mark.png")
-piece(word_rows.min() - 10, word_rows.max() + 10, "ns_wordmark.png", pad=6)
-piece(mark_rows.min() - 30, word_rows.max() + 10, "ns_logo.png")
-# App icon: the artwork itself, square, no transparency (App Store rule).
-Image.open(src).convert("RGB").resize((1024, 1024), Image.LANCZOS).save(os.path.join(out, "icon_1024.png"))
-print("icon_1024.png")
+# 2026-12-11 artwork: NS over a red swoosh, no NEVER STOP line. The mark
+# and the full logo are the same piece; ns_wordmark.png (the old NEVER STOP
+# line) is kept from the previous artwork for anything that still wants it.
+rows = alpha.max(axis=1)
+mark_rows = np.nonzero(rows > 0.5)[0]
+print("mark rows", mark_rows.min(), mark_rows.max())
+piece(mark_rows.min() - 20, mark_rows.max() + 20, "ns_mark.png")
+piece(mark_rows.min() - 20, mark_rows.max() + 20, "ns_logo.png")
+# (The app icon is written by whiten_mark.py: the whole square artwork.)

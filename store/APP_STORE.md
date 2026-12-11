@@ -1,4 +1,4 @@
-# NEVER STOP: App Store submission pack (first public release, 3.2.1)
+# NEVER STOP: App Store submission pack (first public release, 3.3.0)
 
 Rewritten for the 3.1.2 release candidate (2026-12-09) and checked against the
 code and menus of that build. The machine-readable copy of the text fields is
@@ -13,7 +13,7 @@ submits. Items marked **OWNER** need your decision or your attestation.
 | App name (ASC record) | NEVER STOP: Pursuit (plain "NEVER STOP" was taken) |
 | Subtitle (30/30) | Outrun the whole city's police |
 | Bundle ID / ASC app id | com.musastudios.neverstop / 6831805637 |
-| Version | 3.2.1 (the first App Store version; the record's "1.0" is renamed by the listing tool) |
+| Version | 3.3.0 (the first App Store version; the record's "1.0" is renamed by the listing tool) |
 | SKU | neverstop-ios |
 | Primary / secondary category | Games → Racing / Games → Action |
 | Price | Free (owner decision 20 Nov 2026). No in-app purchases, no ads. **OWNER**: set "Free" in Pricing and Availability |
@@ -32,7 +32,7 @@ pursuit that plans ahead. No ads, no purchases, fully offline.
 
 `store/description.txt` (≈2,360 characters). Every feature it lists is in
 3.1.2: ten cars, six heat levels, five districts plus Skyport Island, rain,
-Sky Arena and Rooftop Rumble, 22 challenges, 11 ranks, daily streak, Workshop
+Sky Arena and the Sky Tournament (24 cars, three rounds), 22 challenges, 11 ranks, daily streak, Workshop
 kit, controller support, offline.
 
 ## Keywords (93/100)

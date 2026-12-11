@@ -1052,15 +1052,15 @@ func test_2j_getaway_gates() -> void:
 	game.args.erase("bot")
 
 
-## Battle arenas (Sky Arena / Rooftop Rumble): the arena is built where it
-## should be, every start slot and ramp is drivable, the rooftop decks are
-## all connected, ten cars fight, cars that go over get knocked out (with
-## credit), and leaving puts the city back (police, civilians, no rivals).
+## Battle arena (Sky Arena): the arena is built where it should be, every
+## start slot is on the disc, ten cars fight, cars that go over get knocked
+## out (with credit), and leaving puts the city back (police, civilians, no
+## rivals).
 func test_9c_battle_arenas() -> void:
 	var space: PhysicsDirectSpaceState3D = game.get_world_3d().direct_space_state
 	var q := PhysicsRayQueryParameters3D.new()
 	q.collision_mask = Car.RAY_MASK
-	for m in ["sky", "rooftops"]:
+	for m in ["sky"]:
 		game.mode = m
 		await _start(1, true)
 		var ar: Arena = game.arena
@@ -1069,37 +1069,7 @@ func test_9c_battle_arenas() -> void:
 			continue
 		check(ar.cars.size() == Arena.N_CARS, "%s: %d cars" % [m, ar.cars.size()])
 		check(game.director.alive_count() == 0 and game.civilians.active_cars().is_empty(), "%s: no police or traffic" % m)
-		if m == "sky":
-			check(ar.decks.size() == 1 and ar.floor_y > game.layout.ground_y(ar.centre.x, ar.centre.z) + 50.0, "sky: disc floats over the city")
-		else:
-			check(ar.decks.size() >= 4, "rooftops: %d decks" % ar.decks.size())
-			check(ar.floor_y > 100.0, "rooftops: roofs up in the towers (%.0f m)" % ar.floor_y)
-			var styles: Array = ar.links.map(func(l): return l[5])
-			check(styles.has("ramp") or styles.has("gap") or styles.has("jump"), "rooftops: ramps / jumps (%s)" % str(styles))
-			for di in ar.decks:
-				check(ar.pieces[di].get("roof", false), "rooftops: battle floors are the towers' own roofs")
-			for a in ar.decks.size():
-				for b in ar.decks.size():
-					if a != b:
-						check(not ar.route(a, b).is_empty(), "rooftops: deck %d reaches deck %d" % [a, b])
-			# Every link is a continuous surface: under its centre line every 2 m
-			# (a jump road's open gap and its lips aside; kicker jumps fly).
-			for l in ar.links:
-				if l[5] == "jump":
-					continue
-				var pa: Vector3 = l[3]
-				var pb: Vector3 = l[4]
-				var n := int(pa.distance_to(pb) / 2.0)
-				for i in n + 1:
-					var p := pa.lerp(pb, float(i) / maxf(n, 1))
-					if l[5] == "gap" and p.distance_to((pa + pb) * 0.5) < Arena.GAP * 0.5 + Arena.GAP_LIP.x + 0.5:
-						continue
-					q.from = p + Vector3.UP * 2.0
-					q.to = p - Vector3.UP * 2.0
-					var hit := space.intersect_ray(q)
-					if hit.is_empty() or absf((hit["position"] as Vector3).y - p.y) > 0.6:
-						check(false, "rooftops: bridge surface missing at %s" % p.snapped(Vector3.ONE))
-						break
+		check(ar.decks.size() == 1 and ar.floor_y > game.layout.ground_y(ar.centre.x, ar.centre.z) + 50.0, "sky: disc floats over the city")
 		for xf: Transform3D in ar.slots():
 			check(ar.on_surface(xf.origin, 1.5), "%s: start slot %s on the deck" % [m, xf.origin.snapped(Vector3.ONE)])
 		# Countdown: everyone stays put.
@@ -1144,8 +1114,7 @@ func test_9c_battle_arenas() -> void:
 
 
 ## Battle hazards and power-ups: the Sky disc's edge is warned and then
-## falls (collision, KO line and look shrink with it), rooftop sudden death
-## blows links without ever cutting a roof off, crates appear and work
+## falls (collision, KO line and look shrink with it), crates appear and work
 ## (SLAM doubles the next hit and is used up, SHIELD softens hits), and a
 ## rematch puts the arena back as built.
 func test_9f_battle_hazards() -> void:
@@ -1201,48 +1170,97 @@ func test_9f_battle_hazards() -> void:
 	check(ar.powerups.live.is_empty(), "no crates left over")
 	game.quit_to_menu()
 	await _frames(5)
-	# Rooftops: sudden death.
-	game.mode = "rooftops"
+	game.args.erase("seed")
+	game.args.erase("bot")
+
+
+## Sky Tournament: 24 drivers dealt; the race course is the same for the
+## same seed; every grid slot is on the deck; cars are held until GO; a
+## fall puts the car back at its checkpoint; the survival arenas start
+## every car on its own solid floor (no stacking) and nothing moves before
+## GO; the field gets cut down; leaving puts the sky and the city back.
+func test_9g_sky_tournament() -> void:
+	game.args["seed"] = "11"
+	game.args["quick"] = "1"
+	game.mode = "tournament"
 	await _start(1, true)
-	ar = game.arena
-	await _frames(int(60 * (Arena.COUNTDOWN + 0.2)))
-	var n_links := ar.links.size()
-	ar.time = Arena.SUDDEN_T - 0.05
-	await _frames(12)
-	check(ar.sudden_death, "rooftops: sudden death")
-	note("rooftops: %d links, %d blown" % [n_links, ar._gone_links.size()])
-	# Late in a fight: three cars left, two of them on the same roof.
-	var keep: Array = [game.player]
-	for c in ar.alive.duplicate():
-		if c != game.player and keep.size() < 3:
-			keep.append(c)
-		elif c != game.player:
-			ar._knock_out(c)
-	var d0: Transform3D = ar.pieces[ar.decks[0]]["xf"]
-	(keep[1] as Car).place(Transform3D(Basis(), d0.origin + Vector3.UP * 0.8))
-	await _frames(3)
-	for i in 6:
-		ar._blow_link()
-	var ok := true
-	var occ := ar.occupied_decks()
-	for a in occ:
-		for b in occ:
-			if a != b and ar.route(a, b).is_empty():
-				ok = false
-	check(ok, "rooftops: every roof with a car on it still reachable after %d links blown (%d roofs occupied)" % [ar._gone_links.size(), occ.size()])
-	check(ar._gone_links.size() >= 1, "rooftops: links do get blown")
-	for li in ar._gone_links:
-		var l: Array = ar.links[li]
-		var mid := ((l[3] as Vector3) + (l[4] as Vector3)) * 0.5
-		check(not ar.on_surface(mid) or ar.piece_at(mid) in ar.decks, "rooftops: blown link %d is no floor" % li)
+	var t: Tournament = game.tourney
+	check(t != null, "tournament started")
+	if t == null:
+		return
+	check(t.racers.size() == TourneyRoster.SIZE, "24 drivers (%d)" % t.racers.size())
+	var names := {}
+	for rc: Tournament.Racer in t.racers:
+		names[rc.label().to_lower()] = true
+	check(names.size() == TourneyRoster.SIZE, "every name is different")
+	check(game.director.alive_count() == 0 and game.civilians.active_cars().is_empty(), "no police or traffic")
+	# Same seed, same course.
+	var a := TourneyRace.new().build(1234)
+	var b := TourneyRace.new().build(1234)
+	check(a.segs.map(func(sg): return sg.kind) == b.segs.map(func(sg): return sg.kind) and absf(a.total - b.total) < 0.01,
+		"same seed, same course (%s)" % str(a.segs.map(func(sg): return sg.kind)))
+	a.free()
+	b.free()
+	var race := t.venue as TourneyRace
+	check(race != null, "round 1 is the race")
+	var space: PhysicsDirectSpaceState3D = game.get_world_3d().direct_space_state
+	for rc: Tournament.Racer in t.racers:
+		var p := rc.car.global_position
+		var q := PhysicsRayQueryParameters3D.create(p + Vector3.UP, p - Vector3.UP * 3.0, Car.RAY_MASK)
+		check(not space.intersect_ray(q).is_empty(), "%s starts on the deck" % rc.label())
+	var starts: Array = t.racers.map(func(rc): return rc.car.global_position)
+	while t.phase != Tournament.Phase.RUNNING:
+		await _frames(10)
+	var moved := 0.0
+	for i in t.racers.size():
+		moved = maxf(moved, (t.racers[i] as Tournament.Racer).car.global_position.distance_to(starts[i]))
+	check(moved < 1.5, "cars held until GO (moved %.1f m)" % moved)
+	await _frames(60 * 12)
+	var best := 0.0
+	for rc: Tournament.Racer in t.racers:
+		best = maxf(best, rc.best_s)
+	check(best > 60.0, "the field gets going (leader %.0f m)" % best)
+	# A fall: back at the checkpoint, on the deck.
+	var me := t.me
+	var cp := me.cp
+	me.car.place(Transform3D(Basis(), me.car.global_position + Vector3.DOWN * 40.0))
+	await _frames(4)
+	var mp := me.car.global_position
+	var q2 := PhysicsRayQueryParameters3D.create(mp + Vector3.UP, mp - Vector3.UP * 3.0, Car.RAY_MASK)
+	check(me.falls >= 1 and not space.intersect_ray(q2).is_empty(), "a fall respawns on the deck (checkpoint %d)" % cp)
 	game.quit_to_menu()
 	await _frames(5)
-	game.mode = "rooftops"
-	await _start(1, true)
-	ar = game.arena
-	check(ar._gone_links.is_empty() and not ar.sudden_death, "rooftops: rematch rebuilds the bridges")
-	game.quit_to_menu()
-	await _frames(5)
+	check(game.tourney == null and game.mode == "chase", "back to the chase")
+	var left := 0
+	for n in game.get_children():
+		if str(n.name).begins_with("Racer") and not n.is_queued_for_deletion():
+			left += 1
+	check(left == 0, "rivals cleaned up (%d left)" % left)
+	# The survival rounds: own floor each, still until GO, the field cut.
+	for r in [1, 2]:
+		game.args["round"] = str(r)
+		game.mode = "tournament"
+		await _start(1, true)
+		t = game.tourney
+		var sv := t.venue as TourneySurvival
+		check(sv != null and t.entrants().size() == (16 if r == 1 else 8), "round %d: %s with %d cars" % [r + 1, sv.title if sv else "?", t.entrants().size()])
+		var ps: Array = t.entrants().map(func(rc): return rc.car.global_position)
+		var close := INF
+		for i in ps.size():
+			for j in range(i + 1, ps.size()):
+				close = minf(close, (ps[i] as Vector3).distance_to(ps[j]))
+		check(close > 4.0, "round %d: no two cars stacked (closest %.1f m)" % [r + 1, close])
+		await _frames(60)
+		check(sv.t == 0.0, "round %d: the arena waits for GO" % [r + 1])
+		while t.phase != Tournament.Phase.RUNNING:
+			await _frames(10)
+		await _frames(60 * 8)
+		note("round %d %s: %d left after 8 s" % [r + 1, sv.title, t.live().size()])
+		check(t.live().size() > t.keep(), "round %d: not over in 8 s (%d left)" % [r + 1, t.live().size()])
+		game.quit_to_menu()
+		await _frames(5)
+	game.args.erase("round")
+	game.args.erase("quick")
 	game.args.erase("seed")
 	game.args.erase("bot")
 
@@ -1300,7 +1318,7 @@ func test_9d_title_screen() -> void:
 	await _frames(5)
 	check(game.menus.current == "title", "quit lands on the title")
 	check(game.camera.frame_shift > 0.0, "attract camera frames the car to the side")
-	for n in ["PLAY", "mode_chase", "mode_sky", "mode_rooftops", "Garage", "Records", "How to play", "Settings"]:
+	for n in ["PLAY", "mode_chase", "mode_sky", "mode_tournament", "Garage", "Records", "How to play", "Settings"]:
 		var b := game.menus.find_child(n, true, false) as Button
 		var vp := game.get_viewport().get_visible_rect()
 		check(b != null and b.is_visible_in_tree() and vp.encloses(b.get_global_rect()), "title: '%s' on screen" % n)
