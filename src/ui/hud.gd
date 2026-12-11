@@ -367,6 +367,13 @@ func _process(dt: float) -> void:
 					Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0,
 					Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
 					director.physical_count() if director else 0, director.alive_count() if director else 0]
+				var gov := get_node_or_null("/root/Main/FrameGovernor") as FrameGovernor
+				if gov == null:
+					var found := get_tree().root.find_children("FrameGovernor", "FrameGovernor", true, false)
+					gov = found[0] if found.size() > 0 else null
+				if gov:
+					_perf_text += "3D %d%%  AA %s%s  " % [roundi(gov.scale * 100.0), ["off", "2x", "4x", "8x"][gov.msaa],
+						("  30 lock (%s)" % gov.lock_reason) if gov.pacing_locked else ""]
 	queue_redraw()
 
 

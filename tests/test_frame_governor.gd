@@ -11,6 +11,8 @@ func _gov() -> FrameGovernor:
 	g._cap = 1.0
 	g.rung = 0
 	g.scale = 1.0
+	g.msaa_pref = Viewport.MSAA_DISABLED
+	g.msaa = Viewport.MSAA_DISABLED
 	g._since_change = 99.0
 	return g
 
@@ -50,5 +52,25 @@ func test_governor_answers_each_pressure(t) -> void:
 	_feed(g, 7.0, 21.0, 16.0, 7.0)
 	t.check(g.pacing_locked and g._unlock_wait > FrameGovernor.UNLOCK_AFTER, "a 60 that fails again is retried later (wait %.0f s)" % g._unlock_wait)
 	g.queue_free()
+	# With 4x MSAA: MSAA goes to 2x before any resolution step, off only at
+	# the lowest rung, and comes back in reverse.
+	var aa0 := get_viewport().msaa_3d
+	g = _gov()
+	g.msaa_pref = Viewport.MSAA_4X
+	g.msaa = Viewport.MSAA_4X
+	_feed(g, 2.0, 21.0, 8.0, 19.0)
+	t.check(g.msaa == Viewport.MSAA_2X and g.rung == 0, "GPU-bound with 4x: MSAA to 2x first (msaa %d, rung %d)" % [g.msaa, g.rung])
+	var floor_hit := false
+	for i in 8:
+		_feed(g, FrameGovernor.MIN_GAP + 2.0, 21.0, 8.0, 19.0)
+		if g.rung == FrameGovernor.RUNGS.size() - 1 and g.msaa == Viewport.MSAA_DISABLED and not g.pacing_locked:
+			floor_hit = true
+	t.check(floor_hit, "lowest rung, then MSAA off, before a 30 fps lock")
+	t.check(g.pacing_locked, "nothing left to lower: steady 30")
+	g._lock(false, "")
+	_feed(g, 120.0, 15.0, 8.0, 7.0)
+	t.check(g.rung == 0 and g.msaa == Viewport.MSAA_4X, "headroom: everything restored (msaa %d, rung %d)" % [g.msaa, g.rung])
+	g.queue_free()
+	get_viewport().msaa_3d = aa0
 	Engine.max_fps = fps0
 	get_viewport().scaling_3d_scale = vs0

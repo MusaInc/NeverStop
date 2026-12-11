@@ -11,6 +11,9 @@ enum Quality { LOW, MEDIUM, HIGH }
 ## view_distance: city chunk streaming; props/traffic: density scales (the
 ## world's parked cars and street furniture); cars_near: how many vehicles get
 ## full physics before the pursuit downgrades the farthest to a lighter tier.
+## MSAA: Low none (older devices, 30 fps), Medium 2x (mid-range: most of the
+## edge smoothing for half the multisample load), High 4x. Under GPU load the
+## FrameGovernor drops 4x to 2x before it lowers the resolution.
 const PRESETS := {
 	Quality.LOW: {
 		"fps": 30, "render_scale": 0.8, "pixels": 1.2e6, "shadows": false, "view_distance": 650.0, "fsr": true, "shadow_map": 2048,
@@ -19,7 +22,7 @@ const PRESETS := {
 	},
 	Quality.MEDIUM: {
 		"fps": 60, "render_scale": 1.0, "pixels": 2.0e6, "shadows": true, "view_distance": 900.0, "fsr": false, "shadow_map": 4096,
-		"msaa": Viewport.MSAA_4X, "fog": true, "props": 0.8, "traffic": 0.75, "glow": true,
+		"msaa": Viewport.MSAA_2X, "fog": true, "props": 0.8, "traffic": 0.75, "glow": true,
 		"civilians": 22, "cars_near": 18, "debris": 48, "lights": 4, "lod": 2.0,
 	},
 	Quality.HIGH: {

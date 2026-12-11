@@ -3,9 +3,12 @@ extends Node
 ## Adaptive performance: keeps frame pacing steady on slower, hot or
 ## memory-tight devices by answering each kind of pressure with the right
 ## lever, in this order of preference:
-##   GPU pressure    -> the 3D render scale, in a few coarse rungs (each
-##                      change reallocates render buffers, so few and rare);
-##                      the HUD always stays at native resolution.
+##   GPU pressure    -> first 4x MSAA down to 2x (edges barely change, the
+##                      multisample load halves), then the 3D render scale
+##                      in a few coarse rungs (each change reallocates render
+##                      buffers, so few and rare), and at the lowest rung MSAA
+##                      off; the HUD always stays at native resolution.
+##                      Recovery runs the same steps in reverse.
 ##   CPU pressure    -> a steady 30 fps (resolution can't help a busy CPU;
 ##                      a locked 30 beats a ragged 40-55).
 ##   GPU at its floor-> also a steady 30 (and the scale comes back up a rung,
@@ -37,6 +40,9 @@ var _fullres := "--fullres" in OS.get_cmdline_user_args()
 var scale := 1.0
 var rung := 0
 var _cap := 1.0
+## MSAA: what the preset / look asked for, and what is applied now.
+var msaa_pref: int = Viewport.MSAA_DISABLED
+var msaa: int = Viewport.MSAA_DISABLED
 var _vp_rid: RID
 var _last_us := 0
 var _grace := GRACE
@@ -92,6 +98,9 @@ func _reset() -> void:
 	_cap = settings.render_scale_cap() if settings else get_viewport().scaling_3d_scale
 	rung = 0
 	scale = _cap
+	# (Settings.apply() set the viewport's MSAA just before emitting changed.)
+	msaa_pref = get_viewport().msaa_3d if get_viewport() else Viewport.MSAA_DISABLED
+	msaa = msaa_pref
 	_since_change = 99.0
 	_gpu_hot_t = 0.0
 	_gpu_cool_t = 0.0
@@ -198,7 +207,7 @@ func _decide(win: float, frame_ms: float, cpu_ms: float, gpu_ms: float, gpu_know
 	# --- pacing: a steady 30 when 60 can't be held
 	if _target_fps() >= 60:
 		if not pacing_locked:
-			var stuck := behind and (cpu_hot or rung == RUNGS.size() - 1 or scale <= _floor_scale() + 0.001)
+			var stuck := behind and (cpu_hot or _gpu_floor())
 			_behind_t = _behind_t + win if stuck else 0.0
 			if _behind_t >= LOCK_AFTER:
 				# Tried 60 again a moment ago and it failed: wait longer next time.
@@ -218,16 +227,49 @@ func _decide(win: float, frame_ms: float, cpu_ms: float, gpu_ms: float, gpu_know
 	if gpu_hot and behind:
 		_gpu_cool_t = 0.0
 		_gpu_hot_t += win
-		if _gpu_hot_t >= DOWN_AFTER and _since_change >= MIN_GAP and rung < RUNGS.size() - 1:
-			_set_rung(rung + 1)
+		if _gpu_hot_t >= DOWN_AFTER and _since_change >= MIN_GAP and not _gpu_floor():
+			_step_down()
 			_gpu_hot_t = 0.0
 		return
 	_gpu_hot_t = 0.0
 	_gpu_cool_t = _gpu_cool_t + win if gpu_cool else 0.0
 	var wait := UP_AFTER if gpu_known else UP_AFTER * 2.0
-	if _gpu_cool_t >= wait and rung > 0 and _since_change >= MIN_GAP * 2.0:
+	if _gpu_cool_t >= wait and _since_change >= MIN_GAP * 2.0 and (rung > 0 or msaa != msaa_pref):
 		_gpu_cool_t = 0.0
+		_step_up()
+
+
+## Down: 4x -> 2x MSAA, then the scale rungs, then MSAA off at the lowest rung.
+func _step_down() -> void:
+	if msaa == Viewport.MSAA_4X:
+		_set_msaa(Viewport.MSAA_2X)
+	elif rung < RUNGS.size() - 1 and scale > _floor_scale() + 0.001:
+		_set_rung(rung + 1)
+	elif msaa != Viewport.MSAA_DISABLED:
+		_set_msaa(Viewport.MSAA_DISABLED)
+
+
+## Up: the same steps in reverse.
+func _step_up() -> void:
+	if msaa == Viewport.MSAA_DISABLED and msaa_pref != Viewport.MSAA_DISABLED:
+		_set_msaa(mini(msaa_pref, Viewport.MSAA_2X))
+	elif rung > 0:
 		_set_rung(rung - 1)
+	elif msaa != msaa_pref:
+		_set_msaa(msaa_pref)
+
+
+## Nothing left to lower on the GPU side.
+func _gpu_floor() -> bool:
+	return (rung == RUNGS.size() - 1 or scale <= _floor_scale() + 0.001) and msaa == Viewport.MSAA_DISABLED
+
+
+func _set_msaa(m: int) -> void:
+	msaa = m
+	_since_change = 0.0
+	_grace = maxf(_grace, 1.0)
+	if is_inside_tree():
+		get_viewport().msaa_3d = m as Viewport.MSAA
 
 
 func _lock(on: bool, why: String) -> void:
