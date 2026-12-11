@@ -74,6 +74,36 @@ const TOTAL_CAP := 150
 
 func level() -> int:
 	return heat * LEVEL_PER_HEAT
+
+
+## What each heat ADDS in tactics (2026-12 police intelligence pass): the
+## numbers above scale the response, these make it smarter. Gated on the heat
+## the player sees (level() is x10 and opened every old gate at heat 1).
+##   flank     units sent down the second-likeliest predicted route
+##   reserve   units held on the road graph: behind a player who keeps
+##             turning round, else round the sides; they stand in for losses
+##   contain   units posted on the exits of a loop the player keeps driving
+##   adapt     how strongly the read on the player (PursuitIntel) shapes things
+##   grace     s after a spin-out before anyone attacks again (a way out)
+##   box_after s slow among police before they box the player in
+##   roadblock random roadblocks (gate guards are separate); spikes with them
+const TACTICS := [
+	{"flank": 0, "reserve": 0, "contain": 0, "adapt": 0.3, "grace": 1.7, "box_after": 2.0, "roadblock": false, "spikes": false, "heli": false},
+	{"flank": 1, "reserve": 1, "contain": 0, "adapt": 0.55, "grace": 1.4, "box_after": 1.5, "roadblock": false, "spikes": false, "heli": false},
+	{"flank": 2, "reserve": 2, "contain": 2, "adapt": 0.75, "grace": 1.1, "box_after": 1.0, "roadblock": true, "spikes": false, "heli": true},
+	{"flank": 2, "reserve": 2, "contain": 3, "adapt": 0.9, "grace": 0.9, "box_after": 1.0, "roadblock": true, "spikes": true, "heli": true},
+	{"flank": 3, "reserve": 3, "contain": 4, "adapt": 1.0, "grace": 0.8, "box_after": 0.9, "roadblock": true, "spikes": true, "heli": true},
+	{"flank": 3, "reserve": 3, "contain": 4, "adapt": 1.0, "grace": 0.7, "box_after": 0.8, "roadblock": true, "spikes": true, "heli": true},
+]
+
+
+func tactics() -> Dictionary:
+	return TACTICS[clampi(heat - 1, 0, TACTICS.size() - 1)]
+
+
+## How much a style score counts at this heat.
+func adapt(score: float) -> float:
+	return score * float(tactics()["adapt"])
 var heat_bonus := 0.0
 var units: Array[PoliceUnit] = []
 var pool := {}                 # kind -> Array[Car]
@@ -105,6 +135,17 @@ var _chase_job: RoadNet.FieldJob
 var _icpt_job: RoadNet.FieldJob
 ## Forward interception (see AmbushPlanner): the main source of pressure.
 var ambush: AmbushPlanner
+## The read on how the player drives (this chase only).
+var intel: PursuitIntel
+## Flankers share one field to a point on the second-likeliest route ahead.
+var flank_field: RoadNet.Field
+var flank_point := Vector3.INF
+var _flank_job: RoadNet.FieldJob
+var _flank_t := 0.0
+var _roles_t := 0.0
+var _last_spin_t := -10.0
+## Tactical events (bench / report): role changes and why.
+var tactic_stats := {}
 ## Physical units allowed to trail the player (the rest are recycled out of
 ## view and come back as interceptors ahead).
 const TAIL_CAP := [2, 3, 3, 4]
@@ -122,7 +163,9 @@ func setup(p_game: Node, p_net: RoadNet, p_player: Car, p_camera: ChaseCamera) -
 	_ray.collision_mask = 1
 	_chase_job = RoadNet.FieldJob.new(net)
 	_icpt_job = RoadNet.FieldJob.new(net)
+	_flank_job = RoadNet.FieldJob.new(net)
 	ambush = AmbushPlanner.new(self)
+	intel = PursuitIntel.new(self)
 	var st := get_node_or_null("/root/Settings")
 	if st:
 		max_cars = st.preset()["cars_near"]
@@ -150,6 +193,13 @@ func start(p_heat := 1) -> void:
 		combat[k] = {} if combat[k] is Dictionary else (0 if combat[k] is int else 0.0)
 	_tail.clear()
 	_last_pit = -10.0
+	_last_spin_t = -10.0
+	intel.clear()
+	flank_field = null
+	flank_point = Vector3.INF
+	_flank_t = 0.0
+	_roles_t = 1.0
+	tactic_stats = {}
 	_boxing = false
 	_tail_rest_until = 0.0
 	dispatched = 0
@@ -165,6 +215,8 @@ func _exit_tree() -> void:
 		_chase_job.finish()
 	if _icpt_job:
 		_icpt_job.finish()
+	if _flank_job:
+		_flank_job.finish()
 
 
 func clear() -> void:
@@ -254,12 +306,26 @@ func _physics_process(dt: float) -> void:
 		_icpt_t = 1.5
 		_update_intercept()
 	# Field jobs: ~1.2 ms a frame between them; swap in when finished.
+	intel.update(dt)
+	_flank_t -= dt
+	if _flank_t <= 0.0:
+		_flank_t = 2.0
+		_update_flank()
 	Prof.begin("dir_fields")
 	if not _chase_job.done and _chase_job.step(900):
 		chase_field = _chase_job.field
 	if not _icpt_job.done and _icpt_job.step(500):
 		intercept_field = _icpt_job.field
+	if not _flank_job.done and _flank_job.step(400):
+		flank_field = _flank_job.field
 	Prof.end("dir_fields")
+	# Roles are re-dealt once a second (a few distance checks per unit).
+	_roles_t -= dt
+	if _roles_t <= 0.0:
+		_roles_t = 1.0
+		Prof.begin("dir_roles")
+		_assign_roles()
+		Prof.end("dir_roles")
 	Prof.begin("dir_dispatch")
 	_dispatch(dt)
 	Prof.end("dir_dispatch")
@@ -312,6 +378,7 @@ func _sample_combat(dt: float, pp: Vector3) -> void:
 	var spun := player.spin_out_t > 0.0
 	if spun and not _was_spun:
 		combat["spins"] += 1
+		_last_spin_t = time
 	_was_spun = spun
 	combat["bust_peak"] = maxf(float(combat["bust_peak"]), bust)
 	var nd := INF
@@ -356,6 +423,8 @@ func _player_heading() -> Vector3:
 func _refresh_player_lane() -> void:
 	_player_near = net.nearest(player.global_position, _player_heading(), 40.0)
 	if not _player_near.is_empty():
+		if intel and _player_lane >= 0 and int(_player_near["lane"]) != _player_lane:
+			intel.on_lane_change(_player_lane, int(_player_near["lane"]))
 		_player_lane = _player_near["lane"]
 		_player_s = _player_near["s"]
 
@@ -452,6 +521,8 @@ func _new_unit(kind: String, role: String) -> PoliceUnit:
 	u.tier = PoliceUnit.Tier.C
 	u.spawn_time = time
 	u.state = "intercept" if role == "interceptor" else "respond"
+	u.home_role = role
+	u.role_t = time
 	units.append(u)
 	if audit.size() < 3000:
 		audit.append(["spawn", u.pos.distance_to(player.global_position), _visible(u.pos + Vector3.UP), _ahead_of_player(u.pos)])
@@ -693,6 +764,11 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 		if d > 25.0 and (pp - c.global_position).dot(u.block_dir) > 20.0:
 			u.state = "pursue"
 		return
+	if u.state in ["contain", "reserve"] and not (sees and d < 70.0):
+		# Posted: parked with the lights on, a visible threat to drive round
+		# (the director releases it when the player comes near).
+		drv.brake_hold = true
+		return
 	var to_player := pp - c.global_position
 	var player_fwd := _player_heading()
 	var ahead_of_player := to_player.dot(player_fwd) < -5.0   # unit is in front of the player
@@ -734,11 +810,15 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 		if u.state == "ram" or (u.state == "pursue" and d < 30.0):
 			if not _take_tail_slot(u):
 				u.state = "pursue"
+		# Just spun out: a moment to recover before anyone piles in (the
+		# near-escape; shorter at higher heat).
+		if u.state == "ram" and time - _last_spin_t < float(tactics()["grace"]):
+			u.state = "pursue"
 		# Slow or stopped among police: they close the gaps round you.
 		if _boxing and u.box_slot >= 0 and d < 45.0:
 			u.state = "box"
-	elif u.state in ["pursue", "ram", "block"]:
-		u.state = "respond" if u.role != "interceptor" else "intercept"
+	elif u.state in ["pursue", "ram", "block", "contain", "reserve"]:
+		u.state = "flank" if u.role == "flanker" else ("respond" if u.role != "interceptor" else "intercept")
 	match u.state:
 		"pursue":
 			# Tail the player, offset to one side so a pack spreads across the road.
@@ -753,14 +833,18 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 					drv.closing = 12.0
 					drv.ram = true
 			elif d < 40.0 and not ahead_of_player:
-				# Waiting its turn: a visible following gap, not a bumper.
-				var gap := 8.0 + player.speed * 0.12
+				# Waiting its turn: a visible following gap, not a bumper
+				# (wider against a player who has been ramming police).
+				var gap := (8.0 + player.speed * 0.12) * (1.0 + 0.6 * adapt(intel.ram()))
 				drv.direct_target = pp - player_fwd * gap + side * u.flank * 1.6
 				drv.speed_cap = maxf(player.speed + (3.0 if d > gap else -3.0), 6.0)
 		"ram":
 			_pit(u, d)
 		"box":
 			_box(u)
+		"flank":
+			# Down the alternative route; the shared field leads there.
+			_route(u, flank_field if flank_field else chase_field)
 		"block":
 			# Stop across the player's path.
 			drv.direct_target = c.global_position + player_fwd * -2.0
@@ -778,6 +862,12 @@ func _think(u: PoliceUnit, d: float, sees: bool) -> void:
 			# that now. Here it just joins the chase.)
 			if intercept_point != Vector3.INF and c.global_position.distance_to(intercept_point) < 30.0:
 				u.state = "respond"
+			# The player turned off: the point it was going for is behind
+			# them now. Give it up and take the chase field instead.
+			elif intercept_point != Vector3.INF and (intercept_point - pp).dot(player_fwd) < -30.0 and ahead_of_player:
+				u.state = "respond"
+				u.route_t = 0.0
+				tactic_stats["intercept:abandoned"] = int(tactic_stats.get("intercept:abandoned", 0)) + 1
 		_:
 			# Respond: drive the road graph to the player (or where last seen).
 			_route(u, chase_field)
@@ -817,7 +907,9 @@ func _pit(u: PoliceUnit, d: float) -> void:
 		# Straight in at the rear quarter (the align-first dance spent
 		# seconds matching speed beside the player before committing); the
 		# PIT twist happens once it gets alongside.
-		u.pit_phase = "ram"
+		# (Against a player who rams police: line up alongside first rather
+		# than drive into the bumper they're swinging.)
+		u.pit_phase = "align" if rng.randf() < adapt(intel.ram()) else "ram"
 		u.pit_t = 0.0
 		combat["aligns"] = int(combat.get("aligns", 0)) + 1
 		# Work the side it's already on (crossing behind the player is slow).
@@ -931,7 +1023,7 @@ func _box_update() -> void:
 	var pp := player.global_position
 	# (Slow for a moment at a junction isn't stopped: it must last.)
 	_slow_t = _slow_t + 0.25 if player.speed < (9.0 if _boxing else 5.0) else 0.0
-	var slow := _slow_t >= 1.0
+	var slow := _slow_t >= float(tactics()["box_after"])
 	var near: Array = []
 	for u in units:
 		u.box_slot = -1
@@ -1005,9 +1097,186 @@ func _route(u: PoliceUnit, f: RoadNet.Field) -> void:
 	u.driver.set_path(net.route(f, near["lane"], near["s"], 160.0 + c.speed * 3.0))
 
 
+# ------------------------------------------------------- tactical roles
+## The flank point: on the SECOND-likeliest predicted route (AmbushPlanner),
+## far enough ahead that a flanker coming down a parallel road gets there
+## first. Several hypotheses, not one: the main route is the interceptors'
+## and the ambushes'; this covers the way the player might break instead. A
+## NOS-heavy player is met further out. Only while a flanker needs it.
+func _update_flank() -> void:
+	var need := false
+	for u in units:
+		if u.role == "flanker" and u.alive():
+			need = true
+			break
+	if not need or not _flank_job.done:
+		return
+	var routes: Array = ambush.routes
+	if routes.size() < 2:
+		flank_point = intercept_point
+		if flank_point != Vector3.INF:
+			_flank_job.start(flank_point)
+		return
+	# The likeliest route that splits off the main one early.
+	var main: PackedInt32Array = routes[0]["nodes"]
+	var pick: Dictionary = routes[1]
+	for r in routes.slice(1, 4):
+		var nodes: PackedInt32Array = r["nodes"]
+		var shared := 0
+		while shared < mini(nodes.size(), main.size()) and nodes[shared] == main[shared]:
+			shared += 1
+		if shared < nodes.size() - 2:
+			pick = r
+			break
+	var nodes2: PackedInt32Array = pick["nodes"]
+	var dists: PackedFloat32Array = pick["dist"]
+	var want := clampf(player.speed * 8.0, 110.0, 300.0) * (1.0 + 0.35 * adapt(intel.nos()))
+	var at := nodes2.size() - 1
+	for i in nodes2.size():
+		if dists[i] >= want:
+			at = i
+			break
+	var n := nodes2[at]
+	flank_point = net.lane_point(net.node_lane[n], net.node_s[n])
+	_flank_job.start(flank_point)
+
+
+## Re-deals roles once a second, by what each unit can actually do now:
+##   * an attacker that has lost touch (far behind, out of sight) is wasted
+##     in the tail: it becomes a flanker (from heat 2) or drops to reserve;
+##   * a flanker the player has passed, or that has made contact, rejoins as
+##     a pursuer (a failed flank turns into a renewed chase);
+##   * reserves and containment posts are kept filled from units on the road
+##     graph, placed out of view: behind a player who keeps turning round,
+##     on the exits of a loop the player keeps driving.
+func _assign_roles() -> void:
+	var tc := tactics()
+	var pp := player.global_position
+	var fwd := _player_heading()
+	var flankers := 0
+	var reserves := 0
+	var posts := 0
+	for u in units:
+		if not u.alive():
+			continue
+		match u.role:
+			"flanker":
+				flankers += 1
+			"reserve":
+				reserves += 1
+			"contain":
+				posts += 1
+	# 1) Physical units: lost touch -> flank / reserve; flank done -> pursue.
+	for u in units:
+		if not u.alive() or u.car == null or u.state == "roadblock" or u.state.begins_with("ambush"):
+			continue
+		var rel := u.car.global_position - pp
+		var d := rel.length()
+		var behind := rel.dot(fwd) < -20.0
+		if u.role == "flanker":
+			var passed := flank_point == Vector3.INF or (flank_point - pp).dot(fwd) < -10.0
+			if (d < 55.0 and u.seen_t < 0.5) or (passed and behind and d > 90.0) or time - u.role_t > 30.0:
+				_set_role(u, "pursuer", "flank_done" if d < 55.0 else "flank_failed")
+				flankers -= 1
+			continue
+		if u.role in ["pursuer", "aggressor", "interceptor"] and behind and d > 85.0 and u.seen_t > 4.0 and time - u.role_t > 6.0:
+			if flankers < int(tc["flank"]):
+				_set_role(u, "flanker", "lost_touch")
+				u.state = "flank"
+				u.route_t = 0.0
+				flankers += 1
+	# 2) Virtual units: reserves and containment posts.
+	var want_posts: int = int(tc["contain"]) if intel.circle > 0.5 and intel.loop_center != Vector3.INF else 0
+	var want_res: int = int(tc["reserve"])
+	if want_posts == 0 and posts > 0:
+		for u in units:
+			if u.role == "contain":
+				_set_role(u, u.home_role, "contain_off")
+	# Release what has done its job (player close) or waited long enough.
+	for u in units:
+		if not u.alive() or u.role not in ["reserve", "contain"]:
+			continue
+		var d2 := u.world_pos().distance_to(pp)
+		var wait := 45.0 if u.role == "contain" else 30.0
+		if d2 < (75.0 if u.role == "contain" else 160.0) or time - u.role_t > wait:
+			_set_role(u, u.home_role, u.role + "_released")
+	posts = 0
+	reserves = 0
+	for u in units:
+		if u.alive():
+			posts += 1 if u.role == "contain" else 0
+			reserves += 1 if u.role == "reserve" else 0
+	if posts >= want_posts and reserves >= want_res:
+		return
+	# Candidates: virtual, not committed to an ambush, nearest first.
+	var cands: Array = []
+	for u in units:
+		if u.alive() and u.car == null and u.role in ["pursuer", "aggressor", "interceptor", "heavy"] and not ambush.is_ambusher(u):
+			cands.append(u)
+	if cands.is_empty():
+		return
+	cands.sort_custom(func(a, b): return a.pos.distance_squared_to(pp) < b.pos.distance_squared_to(pp))
+	var ci := 0
+	while posts < want_posts and ci < cands.size():
+		var u: PoliceUnit = cands[ci]
+		ci += 1
+		var a := TAU * float(posts) / float(maxi(want_posts, 1)) + rng.randf_range(-0.3, 0.3)
+		var c := intel.loop_center
+		var r := clampf(intel.loop_radius + 70.0, 120.0, 320.0)
+		if _post(u, c + Vector3(cos(a), 0.0, sin(a)) * r, 80.0):
+			_set_role(u, "contain", "loop")
+			posts += 1
+	var rev := adapt(intel.reverse())
+	while reserves < want_res and ci < cands.size():
+		var u: PoliceUnit = cands[ci]
+		ci += 1
+		# A player who keeps turning round meets reserves on the way back;
+		# otherwise they wait off to the sides of the way ahead.
+		var dir := -fwd if rng.randf() < 0.25 + rev * 0.7 else fwd.rotated(Vector3.UP, (1.0 if reserves % 2 == 0 else -1.0) * rng.randf_range(0.9, 1.6))
+		if _post(u, pp + dir * rng.randf_range(190.0, 260.0), 70.0):
+			_set_role(u, "reserve", "behind" if dir.dot(fwd) < -0.5 else "side")
+			reserves += 1
+
+
+func _set_role(u: PoliceUnit, role: String, why: String) -> void:
+	if u.home_role == "":
+		u.home_role = u.role
+	u.role = role
+	u.role_t = time
+	if role in ["pursuer", "aggressor", "heavy"] and u.state in ["flank", "contain", "reserve"]:
+		u.state = "respond"
+	elif role == "interceptor" and u.state in ["flank", "contain", "reserve"]:
+		u.state = "intercept"
+	elif role in ["contain", "reserve"]:
+		u.state = role
+	var key := role + ":" + why
+	tactic_stats[key] = int(tactic_stats.get(key, 0)) + 1
+
+
+## Puts a virtual unit on a road point near `want`, out of view and clear of
+## the player's hold ring (a minimap dot moving on the graph, never a car
+## appearing in sight).
+func _post(u: PoliceUnit, want: Vector3, search: float) -> bool:
+	var nr := net.nearest(want, Vector3.ZERO, search, -1, true)
+	if nr.is_empty():
+		return false
+	var p: Vector3 = nr["pos"]
+	if p.distance_to(player.global_position) < HOLD_R + 20.0 or _visible(p + Vector3.UP):
+		return false
+	u.lane = nr["lane"]
+	u.s = nr["s"]
+	u.pos = p
+	u.heading = net.lane_dir(u.lane, u.s)
+	return true
+
+
 ## Tier C: move along the road graph toward the player at road speed.
 func _advance_virtual(u: PoliceUnit, dt: float) -> void:
+	if u.state in ["contain", "reserve"]:
+		return   # posted: waits where it was put
 	var f := intercept_field if (u.state == "intercept" and intercept_field) else chase_field
+	if u.state == "flank" and flank_field:
+		f = flank_field
 	if f == null or u.lane < 0:
 		return
 	if player and u.pos.distance_to(player.global_position) < HOLD_R:
@@ -1251,7 +1520,8 @@ func _promote(u: PoliceUnit) -> void:
 	var car := _take_car(u.kind)
 	u.car = car
 	var dir := u.heading
-	car.place(Transform3D(Basis.looking_at(dir, Vector3.UP), u.pos + Vector3.UP * 0.4), dir * u.road_speed * 0.7)
+	var v0 := 0.0 if u.state in ["contain", "reserve"] else u.road_speed * 0.7
+	car.place(Transform3D(Basis.looking_at(dir, Vector3.UP), u.pos + Vector3.UP * 0.4), dir * v0)
 	car.reset_damage()
 	u.visual = car.visual as CarVisual
 	u.visual.reset_dents()
@@ -1365,6 +1635,7 @@ func _on_police_impact(strength: float, at: Vector3, n: Vector3, other: Object, 
 		if fx and strength > 8.0 and other != player:
 			fx.impact(at, n, strength * 0.7, car.spec["paint"])
 	if other == player:
+		intel.on_contact(car, strength)
 		for u in units:
 			if u.car == car:
 				u.hit_player_t = time
@@ -1400,10 +1671,11 @@ func _cleanup(pp: Vector3) -> void:
 
 # ---------------------------------------------------------------- roadblocks
 func _roadblocks_update(dt: float) -> void:
-	if level() >= 2:
+	if tactics()["roadblock"]:
 		_rb_t -= dt
 		if _rb_t <= 0.0:
-			_rb_t = rng.randf_range(20.0, 30.0) / (1.0 + (level() - 2) * 0.15)
+			# Heat 3: now and then; from heat 4 a regular threat.
+			_rb_t = rng.randf_range(34.0, 46.0) if heat <= 3 else rng.randf_range(20.0, 30.0) / (1.0 + (heat - 4) * 0.25)
 			_spawn_roadblock()
 	var pp := player.global_position
 	var keep: Array = []
@@ -1518,7 +1790,7 @@ func _spawn_roadblock(at := Vector3.INF) -> bool:
 		u.spawn_time = time
 		units.append(u)
 		(rb["units"] as Array).append(u.id)
-	if level() >= 3:
+	if tactics()["spikes"]:
 		var sp := SpikeStrip.new()
 		sp.player = player
 		add_child(sp)
@@ -1534,7 +1806,7 @@ func _spawn_roadblock(at := Vector3.INF) -> bool:
 
 # ---------------------------------------------------------------- helicopter
 func _heli_update() -> void:
-	if level() >= 3 and heli == null:
+	if tactics()["heli"] and heli == null:
 		heli = PoliceHeli.new()
 		heli.target = player
 		add_child(heli)
@@ -1571,6 +1843,8 @@ func _bust_update(dt: float, pp: Vector3) -> void:
 		if m >= 1.0:
 			_shadow_bust = 0.0
 			combat["would_bust"] = int(combat.get("would_bust", 0)) + 1
+			if not combat.has("first_bust_t"):
+				combat["first_bust_t"] = combat["time"]
 		return
 	bust = m
 	if bust >= 1.0:

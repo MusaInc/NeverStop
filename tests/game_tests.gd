@@ -1461,3 +1461,63 @@ func _wall_ms_per_frame(n: int) -> float:
 	var t0 := Time.get_ticks_usec()
 	await _frames(n)
 	return (Time.get_ticks_usec() - t0) / 1000.0 / n
+
+
+## Police read the player (2026-12 police intelligence pass): a player who
+## keeps driving the same loop meets containment posted on its exits, out of
+## view; one who keeps turning round meets reserves held behind them. Busts
+## off; the autopilot drives each style for 100 s at heat 4.
+func test_2k_police_adapt_to_style() -> void:
+	for style in ["looper", "erratic"]:
+		game.args["style"] = style
+		await _start(4)
+		var d: PursuitDirector = game.director
+		d.no_bust = true
+		d.audit.clear()
+		var peak := {"circle": 0.0, "reverse": 0.0}
+		var posts_seen := 0
+		# The looper is driven round a real loop of road by the test (the
+		# autopilot is swamped long before it completes laps at heat 4).
+		var loop: Array = []
+		if style == "looper":
+			game.args.erase("bot")
+			var o: Vector3 = game.player.global_position
+			for k in 24:
+				var a := TAU * k / 24.0
+				var nr: Dictionary = game.net.nearest(o + Vector3(cos(a), 0.0, sin(a)) * 160.0, Vector3.ZERO, 60.0)
+				if not nr.is_empty():
+					loop.append(nr["pos"])
+		for i in 50:
+			if loop.size() > 4:
+				# A lap every ~12 s at 20 m/s (five 0.5 s steps per frame block of 120).
+				for j in 4:
+					var k := (i * 4 + j) % loop.size()
+					var at: Vector3 = loop[k]
+					var nx: Vector3 = loop[(k + 1) % loop.size()]
+					var dir := (nx - at)
+					dir.y = 0.0
+					dir = dir.normalized() if dir.length() > 0.1 else Vector3.FORWARD
+					game.player.place(Transform3D(Basis.looking_at(dir, Vector3.UP), at + Vector3.UP * 0.4), dir * 20.0)
+					await _frames(30)
+			else:
+				await _frames(120)
+			peak["circle"] = maxf(peak["circle"], d.intel.circle)
+			peak["reverse"] = maxf(peak["reverse"], d.intel.reverse())
+			for u in d.units:
+				if u.alive() and u.role == "contain" and u.car == null:
+					posts_seen += 1
+		note("%s: intel %s, tactics %s, peak %s" % [style, d.intel.report(), d.tactic_stats, peak])
+		if style == "looper":
+			check(peak["circle"] > 0.5, "looping is noticed (circle peak %.2f)" % peak["circle"])
+			check(int(d.tactic_stats.get("contain:loop", 0)) > 0 and posts_seen > 0, "containment posted on the loop (%s)" % d.tactic_stats)
+		else:
+			check(peak["reverse"] > 0.3, "turning round is noticed (reverse peak %.2f)" % peak["reverse"])
+			check(int(d.tactic_stats.get("reserve:behind", 0)) > 0, "reserves held behind the player (%s)" % d.tactic_stats)
+		# Fairness: nothing became a car in view or close by.
+		var bad := 0
+		for a in d.audit:
+			if a[0] in ["spawn", "promote"] and (a[2] or float(a[1]) < 45.0):
+				bad += 1
+		check(bad == 0, "%s: no unit spawned or became a car in view / within 45 m (%d)" % [style, bad])
+		d.no_bust = false
+	game.args.erase("style")

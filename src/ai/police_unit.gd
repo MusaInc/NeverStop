@@ -10,12 +10,16 @@ extends RefCounted
 
 enum Tier { A, B, C }
 
-const ROLES := ["pursuer", "interceptor", "aggressor", "blocker", "heavy"]
+const ROLES := ["pursuer", "interceptor", "aggressor", "blocker", "heavy", "flanker", "reserve", "contain"]
 
 var id := 0
 var kind := "patrol"          # CarCatalog.POLICE key
 var role := "pursuer"
-var state := "respond"        # respond, pursue, ram, intercept, block, roadblock, recover, wrecked, leave
+## The role it was dispatched with (temporary roles hand back to it) and
+## when the current role began (director clock).
+var home_role := ""
+var role_t := 0.0
+var state := "respond"        # respond, pursue, ram, intercept, block, roadblock, flank, contain, reserve, recover, wrecked, leave
 var tier := Tier.C
 var car: Car
 var visual: CarVisual

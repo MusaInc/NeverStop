@@ -43,6 +43,10 @@ var brake_hold := false          # roadblock / parked
 var use_handbrake := true
 var avoid := true
 var avoid_bias := 0.0
+## The player's autopilot (tests, benches): keep the throttle down through
+## other cars like a player would – steer round them, but only brake for one
+## a few metres ahead (braking for every police car let it be boxed in).
+var push_cars := false
 var _reverse_t := 0.0
 var _reverse_steer := 0.0
 var _ray := PhysicsRayQueryParameters3D.new()
@@ -178,6 +182,10 @@ func update(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 			if th > 0.15 and th < 2.6:
 				var rr := dd / (2.0 * sin(minf(th, PI * 0.5)))
 				v_target = minf(v_target, maxf(sqrt(a_lat * maxf(rr, 2.0)), 7.0))
+			elif th >= 2.6:
+				# Overshot (the target turned off behind us): scrub the speed
+				# and turn round, rather than a flat-out arc into the scenery.
+				v_target = minf(v_target, 6.0)
 	else:
 		_advance_index()
 		if path.size() < 2:
@@ -321,6 +329,7 @@ func _whiskers(space: PhysicsDirectSpaceState3D, pos: Vector3, fwd: Vector3, rig
 	var lens := [reach, reach * 0.8, reach * 0.8, reach * 0.45, reach * 0.45]
 	var hits := [0.0, 0.0, 0.0, 0.0, 0.0]
 	var decel := 6.0 + 3.0 * skill
+	var car_ahead := false
 	for i in 5:
 		_ray.from = base + fwd * 2.2
 		_ray.to = _ray.from + (dirs[i] as Vector3) * float(lens[i])
@@ -337,6 +346,10 @@ func _whiskers(space: PhysicsDirectSpaceState3D, pos: Vector3, fwd: Vector3, rig
 			continue
 		var d := (_ray.from as Vector3).distance_to(hit["position"])
 		hits[i] = 1.0 - d / float(lens[i])
+		if push_cars and col is Car and d > 4.0:
+			if i == 0:
+				car_ahead = true
+			continue
 		if i < 3:
 			# Something solid on our line: what speed still stops (or
 			# follows) in time? A car moving our way only needs matching.
@@ -351,4 +364,4 @@ func _whiskers(space: PhysicsDirectSpaceState3D, pos: Vector3, fwd: Vector3, rig
 	_whisk.x = (hits[2] - hits[1]) * 0.9 + (hits[4] - hits[3]) * 0.35
 	if hits[0] > 0.0 and absf(_whisk.x) < 0.2:
 		_whisk.x = 0.5 * (1.0 if avoid_bias >= 0.0 else -1.0) * hits[0]
-	_whisk.y = hits[0] if hits[0] > 0.55 else 0.0
+	_whisk.y = hits[0] if hits[0] > 0.55 and not car_ahead else 0.0

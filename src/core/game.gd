@@ -1611,6 +1611,7 @@ func _drive_bot(dt: float) -> void:
 	bot.direct_target = Vector3.INF
 	bot.ram = false
 	bot.speed_cap = 999.0
+	bot.push_cars = style != "casual"
 	match style:
 		"casual":
 			bot.skill = 0.86
@@ -1633,6 +1634,8 @@ func _drive_bot(dt: float) -> void:
 						bot.direct_vel = u.car.linear_velocity
 						bot.ram = true
 	bot.update(dt, get_world_3d().direct_space_state)
+	if OS.has_environment("NS_BOTTRACE") and Engine.get_physics_frames() % 60 == 0:
+		print("BOTTRACE t %.0f spd %.1f tgt %.1f safe %.1f whisk %s rem %d stuck %.1f rev %.1f thr %.2f brk %.2f hb %s police<15 %d bust %.2f" % [_time, player.speed, bot.target_speed, bot._safe_v, bot._whisk, bot.remaining(), player.stuck_time, bot._reverse_t, player.throttle, player.brake, player.handbrake, director.nearby_police(player.global_position, 15.0), director._shadow_bust])
 	if style == "nos" and state == State.PLAYING:
 		player.nitro = absf(player.steer) < 0.25 and player.speed > 12.0 and player.nitro_amount > 0.12
 
@@ -1805,12 +1808,12 @@ func _bench_report() -> void:
 		print("BENCH ambush: %s  not staged: %s" % [director.ambush.stats, director.ambush.fails])
 	var cb: Dictionary = director.combat
 	var ct := maxf(float(cb["time"]), 1.0)
-	print("BENCH police: would-bust %d  contacts %d (%.1f/min)  touches %d (fast %d)  spins %d  pits %d  police self-wrecks %d  wrecked by player %d  within 25 m %.0f%%  nearest avg %.0f m  hit by %s  states %s" % [
-		int(cb.get("would_bust", 0)), cb["contacts"], float(cb["contacts"]) / ct * 60.0, int(cb.get("touches", 0)), int(cb.get("fast_touches", 0)),
+	print("BENCH police: first bust %.0f s  would-bust %d  contacts %d (%.1f/min)  touches %d (fast %d)  spins %d  pits %d  police self-wrecks %d  wrecked by player %d  within 25 m %.0f%%  nearest avg %.0f m  hit by %s  states %s" % [
+		float(cb.get("first_bust_t", -1.0)), int(cb.get("would_bust", 0)), cb["contacts"], float(cb["contacts"]) / ct * 60.0, int(cb.get("touches", 0)), int(cb.get("fast_touches", 0)),
 		cb["spins"], cb["pits"], cb["self_wrecks"], cb["player_wrecks"], 100.0 * float(cb["near_t"]) / ct,
 		float(cb["nearest_sum"]) / maxf(float(cb["nearest_n"]), 1.0), cb.get("hit_by", {}), cb.get("states", {})])
 	if director.get("intel") != null:
-		print("BENCH intel: %s" % director.intel.report())
+		print("BENCH intel: %s  tactics %s" % [director.intel.report(), director.tactic_stats])
 	# The run itself (pursuit audit: every car, every district, long chases).
 	var sm: Dictionary = score.summary()
 	print("BENCH run: car %s start %s  time %.0f s  score %d  heat %d  health %.2f  panels off %d  rolls %d  wrecked %d  near misses %d  top %d km/h  dist %.1f km  bust peak %.2f  touches %d (fast %d)" % [

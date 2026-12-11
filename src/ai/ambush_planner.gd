@@ -126,6 +126,10 @@ func _predict() -> void:
 	var player := director.player
 	var spd := maxf(player.speed, 12.0)
 	var horizon := clampf(spd * 8.0 + 60.0, 160.0, 420.0)
+	# (A player living on NOS covers more road: look further ahead.)
+	var intel: PursuitIntel = director.intel
+	horizon *= 1.0 + 0.35 * director.adapt(intel.nos())
+	var drifty := director.adapt(intel.drift())
 	var n0 := net.node_after(director._player_lane, director._player_s)
 	if n0 < 0:
 		return
@@ -174,6 +178,12 @@ func _predict() -> void:
 				ws.append(0.0)  # a U-turn connector: not a likely route at speed
 				continue
 			var w := 0.15 + maxf(straight, 0.0) * 1.6
+			# A drifter takes the corners: turns likelier.
+			if straight < 0.7:
+				w *= 1.0 + 1.2 * drifty
+			# The way they went out of this junction before ("same escape
+			# route as last time").
+			w *= 1.0 + 1.6 * director.adapt(intel.habit(net.node_lane[n], net.node_lane[v]))
 			# Steering already into a side: that side's turn is likelier.
 			var side := hd.cross(dir).y   # > 0: the branch goes left
 			if absf(lean) > 0.25 and side * -signf(lean) > 0.2:
@@ -242,16 +252,28 @@ func _try_stage() -> void:
 		return  # crawling / stopped: no point timing an ambush
 	var kinds: Array = tu["kinds"]
 	var kind: String = kinds[rng.randi() % kinds.size()]
+	var intel: PursuitIntel = director.intel
+	# Against a drifter, meet them on the corner exit: a unit pulling out
+	# ahead in their new direction.
+	if kind == "tbone" and rng.randf() < 0.6 * director.adapt(intel.drift()):
+		kind = "pullout"
 	var spd := maxf(player.speed, 12.0)
 	# Far enough to be out of view and give a fair warning, near enough that
-	# the launch comes in the next few seconds.
-	var d_min := maxf(110.0, spd * 3.2)
-	var d_max := maxf(d_min + 80.0, spd * 7.5 + 40.0)
+	# the launch comes in the next few seconds; further out against a player
+	# who lives on NOS (the gap closes faster).
+	var reach := 1.0 + 0.35 * director.adapt(intel.nos())
+	var d_min := maxf(110.0, spd * 3.2) * reach
+	var d_max := maxf(d_min + 80.0, spd * 7.5 * reach + 40.0)
 	var spot := {}
 	if kind != "oncoming":
 		var nr := mini(int(tu["routes"]), routes.size())
+		# Likelier routes first, with some chance (several hypotheses covered
+		# over time, not always the same one).
 		var order: Array = range(nr)
-		order.shuffle()
+		var keyed := {}
+		for ri in order:
+			keyed[ri] = float(routes[ri]["p"]) * rng.randf_range(0.4, 1.6)
+		order.sort_custom(func(a, b): return float(keyed[a]) > float(keyed[b]))
 		for ri in order:
 			spot = _junction_spot(routes[ri], d_min, d_max)
 			if not spot.is_empty():
