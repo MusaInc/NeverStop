@@ -29,7 +29,9 @@ const PRESETS := {
 	},
 }
 
-const VERSION := 1
+## 2 (perf pass 2026-12-11): the default look became "clean" (hardware
+## MSAA, no post pass); saves from 1 that still hold the old default move to it.
+const VERSION := 2
 var quality: int = Quality.MEDIUM
 var haptics := true
 var show_perf := false
@@ -46,9 +48,11 @@ var right_mode := "stick"
 var camera_distance := 1
 var music_volume := 0.5
 var sfx_volume := 1.0
-## Post-process style (LookFilter.STYLES): "crisp" = WorldState's subtle
-## clean-up pass (default since 1.3), "clean" = no filter.
-var look := "crisp"
+## Post-process style (LookFilter.STYLES): "clean" = no filter, hardware
+## MSAA (default since the 2026-12 performance pass: sharper, and no
+## full-screen pass reading depth on Apple GPUs); "crisp" = WorldState's
+## stylised clean-up pass (the default from 1.3 until then).
+var look := "clean"
 ## Sky: "cycle", or fixed "day" / "sunset" / "night".
 var time_of_day := "cycle"
 var weather := "changing"
@@ -81,6 +85,10 @@ func _ready() -> void:
 		reduce_motion = cfg.get_value("access", "reduce_motion", reduce_motion)
 		high_contrast_hud = cfg.get_value("access", "high_contrast_hud", high_contrast_hud)
 		look = cfg.get_value("gfx", "look", look)
+		# (Every save holds the look, chosen or not: one written before the
+		# default changed moves to the new one, once. "Crisp" stays a choice.)
+		if int(cfg.get_value("meta", "version", 1)) < 2 and look == "crisp":
+			look = "clean"
 	apply()
 
 
