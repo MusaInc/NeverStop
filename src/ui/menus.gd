@@ -677,6 +677,10 @@ func _build_maps() -> void:
 		var b2 := MapRow.make(str(game.MODE_NAMES[mid]), {"sky": "A floating ring above the bay. Ten cars, one survivor.",
 			"tournament": "24 cars above the clouds. Race, survive, take the crown."}[mid], _mode_stat(mid), _mode_sel == mid, false)
 		b2.name = "map_" + mid
+		var art_path := "res://assets/ui/modes/%s.jpg" % mid
+		if ResourceLoader.exists(art_path):
+			b2.art = load(art_path)
+			b2.custom_minimum_size.y = 84
 		b2.pressed.connect(func():
 			if game.has_method("ui_click"):
 				game.ui_click()
@@ -770,6 +774,7 @@ class MapRow:
 	var tag := ""
 	var selected := false
 	var locked := false
+	var art: Texture2D        # optional: a slanted thumbnail of the mode at the left
 	static func make(t: String, b: String, p_tag: String, sel: bool, lock: bool) -> MapRow:
 		var r := MapRow.new()
 		r.title = t
@@ -791,8 +796,26 @@ class MapRow:
 			UiStyle.slant(self, Rect2(0, 0, 9, size.y), UiStyle.RED, 0.12)
 		if has_focus():
 			UiStyle.slant_outline(self, r, Color(UiStyle.WHITE, 0.85), 2.0, 0.12)
-		UiStyle.text(self, Vector2(26, 28), title.to_upper(), 20, UiStyle.WHITE if not locked else UiStyle.TITANIUM, "display")
-		UiStyle.text(self, Vector2(26, 50), blurb, 14, UiStyle.DIM, "semibold")
+		var tx := 26.0
+		if art:
+			# A slanted frame of the mode, cover-cropped, dimmed unless chosen.
+			var th := size.y - 8.0
+			var tw := th * 1.78
+			var lean := th * 0.12
+			var o := Vector2(14, 4)
+			var pts := PackedVector2Array([o + Vector2(lean, 0), o + Vector2(tw, 0), o + Vector2(tw - lean, th), o + Vector2(0, th)])
+			var ts := art.get_size()
+			var vis := Vector2(tw, th) / (ts * maxf(tw / ts.x, th / ts.y))
+			var uvs := PackedVector2Array()
+			for q in pts:
+				var lq := (q - o) / Vector2(tw, th)
+				uvs.append(Vector2((1.0 - vis.x) * 0.5 + lq.x * vis.x, (1.0 - vis.y) * 0.5 + lq.y * vis.y))
+			var lum := 1.0 if selected or is_hovered() else 0.7
+			draw_colored_polygon(pts, Color(lum, lum, lum), uvs, art)
+			tx = o.x + tw + 14.0
+		var dy := (size.y - 62.0) * 0.5
+		UiStyle.text(self, Vector2(tx, 28 + dy), title.to_upper(), 20, UiStyle.WHITE if not locked else UiStyle.TITANIUM, "display")
+		UiStyle.text(self, Vector2(tx, 50 + dy), blurb, 14, UiStyle.DIM, "semibold", HORIZONTAL_ALIGNMENT_LEFT, size.x - tx - 16.0)
 		if tag != "":
 			var tw := UiStyle.text_width(tag, 15, "caps")
 			UiStyle.text(self, Vector2(size.x - tw - 22, 28), tag, 15, UiStyle.RED_HOT if locked else UiStyle.SILVER, "caps")
@@ -1080,9 +1103,9 @@ class GlyphButton:
 class ModeCard:
 	extends Button
 	const NAMES := {"chase": "Pursuit", "sky": "Sky Arena", "tournament": "Sky Tournament"}
-	const W_SEL := 252.0
-	const W_OFF := 172.0
-	const H := 132.0
+	const W_SEL := 270.0
+	const W_OFF := 180.0
+	const H := 140.0
 	const LEAN := 0.16
 	var mode := "chase"
 	var stat := ""
@@ -1126,7 +1149,7 @@ class ModeCard:
 		# --- the frame, cover-cropped, drifting slowly (faster when chosen)
 		if art:
 			var ts := art.get_size()
-			var cover := maxf(size.x / ts.x, size.y / ts.y) * 1.18
+			var cover := maxf(size.x / ts.x, size.y / ts.y) * 1.08
 			var vis := size / (ts * cover)          # visible part of the image (0..1)
 			var pan := 0.0 if still else _t * (0.012 + 0.02 * e) + _seed
 			var ox := (1.0 - vis.x) * (0.5 + 0.5 * sin(pan))
@@ -1134,7 +1157,7 @@ class ModeCard:
 			var uvs := PackedVector2Array()
 			for p in pts:
 				uvs.append(Vector2(ox + p.x / size.x * vis.x, oy + p.y / size.y * vis.y))
-			var lum := lerpf(0.42, 1.0, e)
+			var lum := lerpf(0.65, 1.0, e)
 			if is_hovered() or has_focus():
 				lum = minf(1.0, lum + 0.12)
 			draw_colored_polygon(pts, Color(lum, lum, lum * 1.04), uvs, art)

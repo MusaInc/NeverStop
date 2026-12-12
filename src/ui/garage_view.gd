@@ -130,11 +130,10 @@ func _ready() -> void:
 		o.omni_range = l[3]
 		o.light_specular = 0.0   # rim/fill only: no hot spots on the lacquer floor
 		stage.add_child(o)
-	# Floor: near-black lacquer, glossy, falling off into the dark.
+	# Floor: dark polished resin, inset panels, softbox streaks, a brushed
+	# apron with a red inlay round the turntable (garage_floor.gdshader).
 	var floor_m := ShaderMaterial.new()
-	var fsh := Shader.new()
-	fsh.code = _FLOOR_SHADER_CODE
-	floor_m.shader = fsh
+	floor_m.shader = preload("res://src/ui/shaders/garage_floor.gdshader")
 	var floor := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(40, 40)
@@ -142,10 +141,8 @@ func _ready() -> void:
 	floor.material_override = floor_m
 	stage.add_child(floor)
 	# Turntable: a slightly raised graphite disc with a thin red edge.
-	var disc_m := StandardMaterial3D.new()
-	disc_m.albedo_color = Color(0.035, 0.037, 0.042)
-	disc_m.roughness = 0.22
-	disc_m.metallic = 0.5
+	var disc_m := ShaderMaterial.new()
+	disc_m.shader = preload("res://src/ui/shaders/garage_disc.gdshader")
 	var disc := MeshInstance3D.new()
 	var cm := CylinderMesh.new()
 	cm.top_radius = 4.2
@@ -249,22 +246,6 @@ void fragment() {
 	float r = length(d);
 	ALBEDO = vec3(0.0);
 	ALPHA = 0.72 * (1.0 - smoothstep(0.35, 1.0, r));
-}
-"""
-const _FLOOR_SHADER_CODE := """
-shader_type spatial;
-render_mode cull_back;
-void fragment() {
-	vec3 wp = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	float r = length(wp.xz);
-	ALBEDO = vec3(0.012, 0.013, 0.016);
-	ROUGHNESS = mix(0.16, 0.5, smoothstep(4.0, 14.0, r));
-	METALLIC = 0.0;
-	SPECULAR = 0.6;
-	// A faint brushed-metal grid of seams, fading out.
-	vec2 g = abs(fract(wp.xz / 3.0 + 0.5) - 0.5);
-	float seam = smoothstep(0.008, 0.0, min(g.x, g.y)) * (1.0 - smoothstep(4.5, 9.0, r));
-	ALBEDO += vec3(0.018) * seam;
 }
 """
 ## A tiny equirectangular "studio": black, two long overhead softboxes, a

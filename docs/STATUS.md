@@ -1,3 +1,33 @@
+# Status: 2026-12-12 (Sky Tournament pass + mode art + garage floor, branch `perf-overhaul`)
+
+Owner: "make big improvements to the sky tournament, improve the main menu
+showing visuals of each mode, improve the ground in the garage screen".
+
+- **Round 1 actually races now.** Bots used to stall on obstacles (≈600
+  stall resets over three seeds; 5 of 16 places often filled by the time
+  limit). Per-obstacle bot advice rewritten (see `docs/TOURNAMENT.md`, *How
+  bots run the course*): wait short / commit, judge at crossing speed,
+  precomputed Door Dash lines, impatience, sticky decisions, the real distance
+  passed to the next obstacle, stall check measured from the last respawn.
+  Four seeds: all 16 places by crossing the line in three, 10 in the hardest
+  course (was 11/16/11 on three seeds); stall resets 93.
+- **Hammer Time bug (players too):** heads hit cars from 4–8 m overhead
+  (sideways-only check); now only a head low enough to meet the car hits.
+- **New obstacle: Strike Zone** — four lanes, one giant ball rolling back down
+  each, a hit bowls you back. Deterministic from the round clock (multiplayer
+  seam kept). Game test 9g checks the balls stay spread out.
+- **Looks:** stage plastic has a rim light + clear coat; obstacles carry the
+  floodlight after dark; decks brighter at night.
+- **Title: every mode card shows a real frame of that mode**
+  (`assets/ui/modes/*.jpg`, the art the cards were built for but never had),
+  cards larger and brighter; the Maps screen's arena rows get thumbnails.
+- **Garage floor:** polished resin with inset panels, softbox streaks, a brushed
+  apron with a red inlay, and a machined turntable (`src/ui/shaders/garage_*`).
+- **Tools:** `tools/tourney_race_eval.sh <label> ["seeds"]` (falls/stalls per
+  obstacle, qualifying times); `TOURNEY_DEBUG=<kind>` traces bots on one obstacle.
+- **Tests:** unit 66/66; game 28/28 with reruns (2e, z, 2c known flaky; each
+  passed on rerun). Not played on a device: feel needs the owner.
+
 # Status: 2026-12-11 (performance & visual-integrity pass, 3.4.0, branch `perf-overhaul`)
 
 Owner: "complete a full final pass for never stop". This finishes the
