@@ -487,8 +487,10 @@ func begin(p_player: Car, rivals: Array, seed := -1, player_bot := false) -> voi
 		if c != player or player_bot:
 			var b := Bot.new(c, self)
 			b.aggression = rng.randf_range(0.7, 1.0)
-			b.reaction = rng.randf_range(0.3, 0.7)
-			b.dodge_skill = rng.randf_range(0.25, 0.6)
+			# (2026-12-12: sharper - "CPUs aren't good enough": quicker
+			# re-targeting, and most charges near a drop are read.)
+			b.reaction = rng.randf_range(0.2, 0.5) if Bot.smart else rng.randf_range(0.3, 0.7)
+			b.dodge_skill = rng.randf_range(0.5, 0.85) if Bot.smart else rng.randf_range(0.25, 0.6)
 			b.idle = i * 0.08  # a slightly staggered start
 			bots[c.get_instance_id()] = b
 			if c != player:
@@ -654,6 +656,9 @@ func _on_bot_impact(strength: float, _at: Vector3, _n: Vector3, other: Object, m
 		return
 	oc.last_hit_by = me
 	oc.set_meta("hit_t", time)
+	var mb: Bot = bots.get(me.get_instance_id())
+	if mb:
+		mb.hit_t = time
 	var weight := clampf(me.mass / maxf(oc.mass, 1.0), 0.6, 1.6) * float(me.spec.get("ram", 1.0)) * shove_mult(me, oc)
 	var k := clampf((closing - 5.0) / 22.0, 0.0, 1.0)
 	oc.linear_velocity += to * closing * (0.2 + 0.18 * k) * weight + Vector3.UP * (0.8 + 2.0 * k)
@@ -829,6 +834,8 @@ class Bot:
 	var _threat_t := 0.0
 	var _read := {}                 # attacker id -> already judged this charge
 	var _sd := false
+	var hit_t := -99.0              # when we last landed a hit (arena time)
+	var _settle := 0.0              # braking after a hit near a drop
 	## (A/B: ARENA_OLD_BOTS=1 turns the 2026-12 tactics off.)
 	static var smart := OS.get_environment("ARENA_OLD_BOTS") == ""
 
@@ -860,6 +867,27 @@ class Bot:
 		if _threat_t <= 0.0 and smart:
 			_threat_t = 0.12
 			_check_threats()
+		# Just hit someone near a drop: don't follow them over. Stop, then
+		# back towards the middle (the victim's momentum does the rest).
+		if smart and arena.time - hit_t < 0.15 and _settle <= 0.0:
+			var hv := car.linear_velocity
+			hv.y = 0.0
+			if hv.length() > 4.0:
+				var room := arena.edge_dist(car.global_position, hv, 30.0)
+				var stop_d := hv.length_squared() / (2.0 * 9.0)
+				if room < stop_d + 6.0:
+					_settle = 0.55
+					_charge = 0.0
+		if _settle > 0.0:
+			# (Steering in while it scrubs speed: a locked slide goes off too.)
+			_settle -= dt
+			var pi := arena.piece_at(car.global_position, 0.0, 4.0)
+			drv.direct_target = (arena.pieces[pi]["xf"] as Transform3D).origin if pi >= 0 else arena.centre
+			drv.direct_vel = Vector3.ZERO
+			drv.speed_cap = 4.0
+			drv.update(dt, space)
+			_edge_sense()
+			return
 		if _dodge_t > 0.0:
 			_dodge_t -= dt
 			drv.direct_target = car.global_position + _dodge_dir * 14.0
@@ -958,7 +986,8 @@ class Bot:
 		var safe_nose := arena.on_surface(nose, 0.6)
 		if safe_ahead and safe_nose:
 			return
-		if _charge > 0.0 and target and target.global_position.distance_to(pos) < 7.0 and safe_nose and sp < 14.0:
+		if _charge > 0.0 and target and target.global_position.distance_to(pos) < 7.0 and safe_nose and sp < 14.0 \
+				and (not smart or sp * sp / 18.0 < arena.edge_dist(pos, dir, 30.0) - 1.5):
 			return
 		# Toward the middle of whatever we're on.
 		var pi := arena.piece_at(pos, 0.0, 4.0)

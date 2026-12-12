@@ -153,6 +153,7 @@ class BotCtl:
 	var _target := Vector3.INF
 	var _cap := 20.0
 	var _upside := 0.0
+	var _rev := 0.0                  # backing away from a drop (survival)
 	var cruise := 22.0
 
 	func _init(p_r: Racer, rnd: RandomNumberGenerator) -> void:
@@ -188,6 +189,19 @@ class BotCtl:
 			var a: Dictionary = t.advise(r, who)
 			_target = a.get("target", c.global_position - c.global_basis.z * 10.0)
 			_cap = float(a.get("cap", 99.0))
+			if a.get("reverse", false) and _rev <= 0.0:
+				_rev = 0.9
+		if _rev > 0.0:
+			# Reverse (brake held at a standstill), tail swinging toward the
+			# way out so the nose comes round to it.
+			_rev -= dt
+			var to := _target - c.global_position
+			var side := to.dot(c.global_basis.x)
+			c.throttle = 0.0
+			c.brake = 1.0
+			c.handbrake = false
+			c.steer = clampf(-side * 0.3, -1.0, 1.0)
+			return
 		drv.direct_target = _target
 		drv.direct_vel = Vector3.ZERO
 		drv.speed_cap = minf(_cap * lerpf(0.9, 1.05, float(who["nerve"])), cruise)
@@ -522,7 +536,10 @@ func _survival_debug() -> void:
 		for k in sv.layers:
 			tl.append(sv.tiles_left(k))
 	var sp: Array = live().map(func(rc: Racer): return int(rc.car.speed))
-	print("SURV t=%.1f per-layer %s tiles %s speeds %s" % [clock, per, tl, sp])
+	var rr: Array = live().map(func(rc: Racer):
+		var q := sv.to_local(rc.car.global_position)
+		return "%d:%d" % [rc.info["id"], int(Vector2(q.x, q.z).length())])
+	print("SURV t=%.1f per-layer %s tiles %s speeds %s r %s" % [clock, per, tl, sp, rr])
 
 
 func _survival_tick(rc: Racer, _dt: float) -> void:

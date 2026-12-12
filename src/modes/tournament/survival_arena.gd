@@ -7,7 +7,9 @@ extends Node3D
 ##           pillar, while the rim falls away sector by sector.
 ## Like the race, everything is a function of the round clock and the seed.
 
-const OUT_DROP := 16.0           # this far under the lowest floor: out
+const OUT_DROP := 16.0
+## (A/B: TOURNEY_OLD_BOTS=1 turns the 2026-12-12 survival driving off.)
+static var OLD_BOTS := OS.get_environment("TOURNEY_OLD_BOTS") != ""           # this far under the lowest floor: out
 
 var variant := "tiles"
 var title := ""
@@ -576,33 +578,117 @@ func _process(dt: float) -> void:
 
 
 ## Bot guidance for a car: a target to drive at and a speed cap.
+## Sweeper turn rate now (rad/s), as _tick_spin moves it.
+func _spin_w() -> float:
+	return _omega + minf(t, 90.0) * 0.005 + (0.3 if sudden else 0.0)
+
+
+## Spin: how close (m, along the arc) the nearest bar arm is to local point
+## p `dt` seconds from now. INF where no bar reaches.
+func _bar_gap(p: Vector3, dt: float) -> float:
+	var rr := Vector2(p.x, p.z).length()
+	if rr < 2.6:
+		return INF
+	var w := _spin_w()
+	var a_p := atan2(p.z, p.x)
+	var gap := INF
+	for bar_i in 2:
+		var reach := SPIN_R if bar_i == 0 else SPIN_R * 0.62
+		if rr > reach + 1.0:
+			continue
+		var up := _bar2_up if bar_i == 1 else 1.0
+		if bar_i == 1 and (t + dt < 30.0 and not sudden):
+			continue
+		if bar_i == 1 and up < 0.5 and t + dt < 32.0:
+			continue
+		var a_now := -_angle if bar_i == 0 else -_angle2
+		var rate := -w * _spin_dir if bar_i == 0 else 0.8 * w * _spin_dir
+		for sh in [0.0, PI]:
+			var a_bar: float = a_now + rate * dt + sh
+			gap = minf(gap, absf(wrapf(a_p - a_bar, -PI, PI)) * rr)
+	return gap
+
+
+## A point (local) that ends the round for a car reaching it: off the
+## stage, or a hole in the bottom floor (a hole higher up only drops a floor).
+func _deadly(p: Vector3, layer: int) -> bool:
+	if variant == "tiles":
+		var idx: int = _lookup[layer].get(local_to_hex(Vector2(p.x, p.z)), -1)
+		if idx < 0:
+			return true
+		return layer == layers - 1 and int(_tiles[layer][idx]["state"]) != 0
+	return not _spin_solid(p)
+
+
+## Distance along dir (local, flat) to the first deadly point, up to max_d.
+func _room(lp: Vector3, dir: Vector3, layer: int, max_d := 22.0) -> float:
+	var d := 1.5
+	while d <= max_d:
+		if _deadly(lp + dir * d, layer):
+			return d
+		d += 1.5
+	return max_d
+
+
 func advise(car: Node3D, who: Dictionary, others: Array) -> Dictionary:
 	var lp := to_local(car.global_position)
 	var fwd := -(global_transform.basis.inverse() * car.global_basis).z
 	fwd.y = 0.0
 	fwd = fwd.normalized() if fwd.length() > 0.1 else Vector3.FORWARD
+	var vel := global_transform.basis.inverse() * (car as RigidBody3D).linear_velocity if car is RigidBody3D else Vector3.ZERO
+	vel.y = 0.0
+	var spd := maxf(vel.length(), 6.0)
 	var rough := float(who.get("rough", 0.3))
 	var focus := float(who.get("focus", 0.5))
+	var smart := not OLD_BOTS
 	var best := Vector3.ZERO
 	var best_s := -INF
+	var best_dir := fwd
 	var layer := 0
 	if variant == "tiles":
 		for k in layers:
 			if lp.y > layer_y(k) - 4.0:
 				layer = k
 				break
-	for k in 12:
-		var a := TAU * k / 12.0 + randf() * 0.2
+	for k in 16 if smart else 12:
+		var a := TAU * k / (16.0 if smart else 12.0) + randf() * 0.2
 		var dir := Vector3(cos(a), 0.0, sin(a))
 		var s := 0.0
-		for d: float in [5.0, 9.0, 14.0]:
+		for d: float in ([3.0, 6.0, 9.0, 13.0] if smart else [5.0, 9.0, 14.0]):
 			var q := lp + dir * d
-			var v := _tile_value(q, layer) if variant == "tiles" else (1.0 if _spin_solid(q) else -2.2)
+			var v: float
+			if variant == "tiles":
+				v = _tile_value(q, layer)
+				if smart and _deadly(q, layer):
+					v = -6.0
+			else:
+				v = 1.0 if _spin_solid(q) else (-6.0 if smart else -2.2)
+				if smart:
+					# Where the bars will be when we get there.
+					var gap := _bar_gap(q, d / spd)
+					if gap < 5.0:
+						v -= (5.0 - gap) * 0.9 * lerpf(0.6, 1.0, focus)
+					# (And a sector about to go: flashing.)
+					var rr := Vector2(q.x, q.z).length()
+					if rr > INNER_R and rr < SPIN_R:
+						var sc_i := clampi(int(fposmod(atan2(q.z, q.x), TAU) / (TAU / SECTORS)), 0, SECTORS - 1)
+						if int(_sectors[sc_i]["state"]) == 1:
+							v -= 1.6
 			s += v * (1.4 - d / 20.0)
 		# Away from the edge, keep a heading (a car can't stop on tiles).
 		var edge := Vector2(lp.x + dir.x * 10.0, lp.z + dir.z * 10.0).length()
-		s -= maxf(0.0, edge - (radius - 6.0)) * 0.25
+		s -= maxf(0.0, edge - (radius - 6.0)) * (0.5 if smart else 0.25)
 		s += dir.dot(fwd) * (1.2 if variant == "tiles" else 0.5)
+		if smart:
+			# Stay off the rim: that's where everyone goes out.
+			var r8 := Vector2(lp.x + dir.x * 8.0, lp.z + dir.z * 8.0).length()
+			s -= maxf(0.0, r8 - (radius - 9.0)) * 0.45
+		if smart and variant == "spin":
+			# Where the bars can't sweep you off: in close (a smack there is
+			# soft), outside the second bar's reach once it's up.
+			var r_to := Vector2(lp.x + dir.x * 8.0, lp.z + dir.z * 8.0).length()
+			var band := 9.0 if t < 28.0 and not sudden else 21.5
+			s -= absf(r_to - band) * 0.14
 		# Keep clear of the others (a heap drops a whole patch of tiles).
 		for o in others:
 			if o == car or not is_instance_valid(o):
@@ -612,21 +698,22 @@ func advise(car: Node3D, who: Dictionary, others: Array) -> Dictionary:
 			var od := ol.length()
 			if od < 14.0 and od > 0.1 and dir.dot(ol / od) > 0.6:
 				s -= (14.0 - od) / 14.0 * (2.2 if variant == "tiles" else 1.0) * (1.0 - rough * 0.6)
-		if variant == "spin":
+		if variant == "spin" and not smart:
 			# Stay just behind the sweeper (it's moving away from there).
 			var a_car := atan2(lp.z + dir.z * 8.0, lp.x + dir.x * 8.0)
 			for ang in [_angle, _angle + PI]:
 				var a_bar: float = -ang
-				# The bar's angle runs at -spin: da < 0 is ahead of it (danger).
+				# The bar's angle (atan2(z, x)) runs at -spin: da < 0 is ahead of it (danger).
 				var da := wrapf(a_car - a_bar, -PI, PI) * _spin_dir
 				if da < 0.0 and da > -0.9:
 					s -= 3.0 * focus
 				elif da > 0.0 and da < 0.8:
 					s += 0.8 * focus
-		s += randf() * (1.0 - focus) * 2.0
+		s += randf() * (1.0 - focus) * (1.2 if smart else 2.0)
 		if s > best_s:
 			best_s = s
 			best = lp + dir * 12.0
+			best_dir = dir
 	# The rough ones go hunting: shove the nearest car toward the edge.
 	if rough > 0.55 and randf() < rough * 0.6:
 		var near: Node3D = null
@@ -643,7 +730,19 @@ func advise(car: Node3D, who: Dictionary, others: Array) -> Dictionary:
 			var out := Vector3(olp.x, 0.0, olp.z).normalized()
 			var aim := olp + out * 2.0
 			var ok2 := _solid_local(aim, layer) if variant == "tiles" else _spin_solid(aim)
-			if ok2:
+			# (Not a shove that carries us over after them.)
+			if ok2 and (not smart or Vector2(aim.x, aim.z).length() < radius - 7.0):
 				best = aim
+				best_dir = (aim - lp).normalized()
 	var cap := 13.0 if variant == "tiles" else 15.0
+	if smart:
+		# Only as fast as we can stop before the drop: along the way we're
+		# going (momentum) and the way we're turning to.
+		var hd := vel.normalized() if vel.length() > 3.0 else fwd
+		var room := minf(_room(lp, hd, layer), _room(lp, best_dir, layer) + 4.0)
+		cap = clampf(sqrt(2.0 * 7.0 * maxf(0.0, room - 3.0)), 5.0 if variant == "tiles" else 3.0, cap)
+		# Nose at the drop and the way out behind: back out, don't creep on
+		# turning (a car needs ~7 m to come round).
+		if _room(lp, fwd, layer, 9.0) < 7.5 and best_dir.dot(fwd) < 0.2 and vel.length() < 6.0:
+			return {"target": to_global(Vector3(best.x, lp.y, best.z)), "cap": cap, "reverse": true}
 	return {"target": to_global(Vector3(best.x, lp.y, best.z)), "cap": cap}
