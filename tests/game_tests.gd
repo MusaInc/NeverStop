@@ -1204,7 +1204,7 @@ func test_9g_sky_tournament() -> void:
 		"same seed, same course (%s)" % str(a.segs.map(func(sg): return sg.kind)))
 	a.free()
 	b.free()
-	# Strike Zone: one ball a lane, spread down the deck, so there's always
+	# Tyre Run (kind "strike"): one tyre a lane, spread down the deck, so there's always
 	# a lane whose ball is well out of the way (and the same balls per seed).
 	var sz: TourneyRace.StrikeSeg = null
 	var sz_course: TourneyRace = null
@@ -1217,7 +1217,7 @@ func test_9g_sky_tournament() -> void:
 			sz_course = cr
 			break
 		cr.free()
-	check(sz != null, "some seed draws Strike Zone")
+	check(sz != null, "some seed draws Tyre Run")
 	if sz:
 		var worst := INF
 		for k in 60:
@@ -1228,7 +1228,7 @@ func test_9g_sky_tournament() -> void:
 			for i in range(1, zs.size()):
 				gap = maxf(gap, float(zs[i]) - float(zs[i - 1]))
 			worst = minf(worst, gap)
-		check(sz.balls.size() == 4 and worst > 10.0, "Strike Zone balls stay spread out (smallest widest gap %.1f m)" % worst)
+		check(sz.balls.size() == 4 and worst > 10.0, "Tyre Run tyres stay spread out (smallest widest gap %.1f m)" % worst)
 		sz_course.free()
 	var race := t.venue as TourneyRace
 	check(race != null, "round 1 is the race")

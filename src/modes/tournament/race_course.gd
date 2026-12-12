@@ -12,8 +12,8 @@ extends Node3D
 const POOL := ["spin", "hammer", "sweep", "gates", "crumble", "tilt", "bridge", "blink", "jump", "strike"]
 const N_OBSTACLES := 6
 const FALL_Y := -24.0            # below the deck: fallen (respawn at the last checkpoint)
-const NAMES := ["Cloud Nine Dash", "Skyline Scramble", "Sunset Sprint", "Thunderhead Run", "Stratosphere Dash",
-	"Rooftop Rapids", "High Wire Hustle", "Jet Stream Gauntlet"]
+const NAMES := ["Skyline Circuit", "High Line Run", "Sunset Sprint", "Stormfront Run", "Night Shift",
+	"Rooftop Rush", "Overpass Gauntlet", "Redline Run"]
 
 var title := ""
 var segs: Array = []
@@ -103,24 +103,17 @@ func _end_of(sg: Seg) -> Transform3D:
 	return e * Transform3D(Basis(Vector3.UP, sg.bend), Vector3.ZERO)
 
 
-## Balloons, rings and banners along the way (no collision; cheap).
+## Floodlight towers rising out of the drop beside the obstacles, aimed
+## at the deck (no collision; cheap).
 func _dress() -> void:
-	var cols := [TourneyKit.PINK, TourneyKit.CYAN, TourneyKit.LEMON, TourneyKit.LIME, TourneyKit.GRAPE, TourneyKit.TANGERINE]
 	for sg in segs:
 		if sg.kind == "run" or sg.kind == "start":
 			continue
 		for side in [-1.0, 1.0]:
-			if rng.randf() < 0.55:
-				var p := Vector3(side * (sg.width * 0.5 + rng.randf_range(10.0, 22.0)), rng.randf_range(-6.0, 14.0), -rng.randf_range(0.0, sg.length))
-				var col: Color = cols[rng.randi() % cols.size()]
-				var b := TourneyKit.sphere(sg.root, rng.randf_range(2.2, 3.6), Transform3D(Basis().scaled(Vector3(1.0, 1.18, 1.0)), p), TourneyKit.gloss(col, 0.18))
-				b.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				b.set_meta("bob", rng.randf() * TAU)
-				TourneyKit.cyl(sg.root, 0.03, 0.03, 9.0, Transform3D(Basis(), p - Vector3.UP * 7.5), TourneyKit.gloss(TourneyKit.CREAM), 4)
-		if rng.randf() < 0.6:
-			var rp := Vector3(rng.randf_range(-4.0, 4.0), 9.0 + rng.randf_range(0.0, 5.0), -sg.length * 0.5)
-			var rr := TourneyKit.ring(sg.root, 5.0, 0.35, Transform3D(Basis(Vector3.RIGHT, PI * 0.5), rp), TourneyKit.glow(cols[rng.randi() % cols.size()], 2.2))
-			rr.set_meta("spin", rng.randf_range(-0.6, 0.6))
+			if rng.randf() < 0.6:
+				var z := -rng.randf_range(sg.length * 0.2, sg.length * 0.8)
+				var p := Vector3(side * (sg.width * 0.5 + rng.randf_range(9.0, 15.0)), -34.0, z)
+				TourneyKit.floodlight(sg.root, p, rng.randf_range(44.0, 52.0), Vector3(0.0, 0.0, z))
 
 
 # ------------------------------------------------------------------ queries
@@ -378,7 +371,7 @@ class StartSeg:
 			if lamp:
 				var col := Color(0.2, 0.05, 0.05)
 				if n < 0:
-					col = TourneyKit.LIME
+					col = TourneyKit.GO
 				elif k < n:
 					col = Color(1.0, 0.12, 0.1)
 				lamp.material_override = TourneyKit.glow(col, 1.0 if col.v < 0.3 else 3.0)
@@ -482,11 +475,11 @@ class SpinSeg:
 
 	func build(r: RandomNumberGenerator) -> void:
 		kind = "spin"
-		label = "Spin Cycle"
+		label = "Turntables"
 		var n := 3
 		length = n * (2.0 * R + 0.8) + 0.8
 		width = 2.0 * R
-		sign_board("SPIN CYCLE", TourneyKit.CYAN)
+		sign_board("TURNTABLES", TourneyKit.PINK)
 		var dir := 1.0 if r.randf() < 0.5 else -1.0
 		for k in n:
 			var z := -(0.8 + R + k * (2.0 * R + 0.8))
@@ -550,13 +543,13 @@ class HammerSeg:
 
 	func build(r: RandomNumberGenerator) -> void:
 		kind = "hammer"
-		label = "Hammer Time"
+		label = "Wrecking Crew"
 		length = 66.0
 		width = 18.0
 		deck(Vector2(width, length), -length * 0.5, TourneyKit.TANGERINE, TourneyKit.CREAM, TourneyKit.LEMON, 2, 5.0)
 		keel(Vector2(width, length), -length * 0.5)
 		rails(-0.5, -length + 0.5, width * 0.5)
-		sign_board("HAMMER TIME", TourneyKit.TANGERINE)
+		sign_board("WRECKING CREW", TourneyKit.LEMON)
 		var ph := r.randf() * TAU
 		for k in 3:
 			var z := -14.0 - k * 19.0
@@ -569,9 +562,19 @@ class HammerSeg:
 			# Arm (looks only) and the head (solid), hung from the pivot.
 			TourneyKit.box(b, Vector3(0.6, ARM, 0.6), Transform3D(Basis(), Vector3(0.0, -ARM * 0.5, 0.0)), TourneyKit.gloss(TourneyKit.CREAM, 0.4))
 			var head := Transform3D(Basis(), Vector3(0.0, -ARM, 0.0))
-			TourneyKit.box(b, Vector3(3.2, 2.8, 4.6), head, TourneyKit.gloss(TourneyKit.BERRY, 0.25), b)
+			# A steel wrecking drum (the box is its collision, drawn as a
+			# drum along the swing's axis), hazard bands and red LED rings.
+			var bx_cs := CollisionShape3D.new()
+			var bx_sh := BoxShape3D.new()
+			bx_sh.size = Vector3(3.2, 2.8, 4.6)
+			bx_cs.shape = bx_sh
+			bx_cs.transform = head
+			b.add_child(bx_cs)
+			var along := Basis(Vector3.RIGHT, PI * 0.5)
+			TourneyKit.cyl(b, 1.55, 1.55, 4.6, head * Transform3D(along, Vector3.ZERO), TourneyKit.gloss(TourneyKit.GRAPE, 0.35, 0.6), 20)
 			for s2 in [-1.0, 1.0]:
-				TourneyKit.box(b, Vector3(0.3, 2.9, 4.7), head * Transform3D(Basis(), Vector3(s2 * 1.62, 0.0, 0.0)), TourneyKit.glow(TourneyKit.LEMON, 1.8), null, false)
+				TourneyKit.cyl(b, 1.6, 1.6, 0.5, head * Transform3D(along, Vector3(0.0, 0.0, s2 * 1.6)), TourneyKit.gloss(TourneyKit.LEMON, 0.4), 20)
+				TourneyKit.ring(b, 1.25, 0.12, head * Transform3D(along, Vector3(0.0, 0.0, s2 * 2.32)), TourneyKit.glow(TourneyKit.PINK, 2.2))
 			ph += r.randf_range(1.6, 2.6)
 			hammers.append([b, z, deg_to_rad(r.randf_range(58.0, 66.0)), r.randf_range(2.6, 3.4), ph])
 
@@ -677,10 +680,10 @@ class SweepSeg:
 
 	func build(r: RandomNumberGenerator) -> void:
 		kind = "sweep"
-		label = "The Sweeper"
+		label = "Crane Sweep"
 		length = 2.0 * R
 		width = 2.0 * R
-		sign_board("THE SWEEPER", TourneyKit.GRAPE)
+		sign_board("CRANE SWEEP", TourneyKit.LEMON)
 		var m := TourneyKit.deck_mat(TourneyKit.GRAPE, TourneyKit.CREAM, TourneyKit.LIME, Vector2(R, R), 3, 4.0, R)
 		TourneyKit.disc(root, R, 1.4, Transform3D(Basis(), Vector3(0.0, 0.0, -R)), m, null, 48)
 		var cs := CollisionShape3D.new()
@@ -716,7 +719,7 @@ class SweepSeg:
 		bar.position = Vector3(0.0, BAR_H, -R)
 		for k in arms:
 			var bxf := Transform3D(Basis(Vector3.UP, PI * 0.5 * k), Vector3.ZERO)
-			TourneyKit.box(bar, Vector3(2.0 * R - 1.0, 1.2, 1.3), bxf, TourneyKit.gloss(TourneyKit.PINK, 0.25), bar)
+			TourneyKit.box(bar, Vector3(2.0 * R - 1.0, 1.2, 1.3), bxf, TourneyKit.hazard(TourneyKit.LEMON), bar)
 			for s in [-1.0, 1.0]:
 				TourneyKit.box(bar, Vector3(1.6, 1.3, 1.4), bxf * Transform3D(Basis(), Vector3(s * (R - 1.3), 0.0, 0.0)), TourneyKit.glow(TourneyKit.LEMON, 2.0), null, false)
 
@@ -811,13 +814,13 @@ class GateSeg:
 
 	func build(r: RandomNumberGenerator) -> void:
 		kind = "gates"
-		label = "Door Dash"
+		label = "Roadblock"
 		length = 64.0
 		width = 22.0
 		deck(Vector2(width, length), -length * 0.5, TourneyKit.MINT, TourneyKit.CREAM, TourneyKit.PINK, 0, 4.0)
 		keel(Vector2(width, length), -length * 0.5)
 		rails(-0.5, -length + 0.5, width * 0.5)
-		sign_board("DOOR DASH", TourneyKit.MINT)
+		sign_board("ROADBLOCK", TourneyKit.PINK)
 		for k in 4:
 			var z := -11.0 - k * 14.0
 			var blocks: Array = []
@@ -827,8 +830,8 @@ class GateSeg:
 				var bx := -7.0 + j * 7.0
 				var b := TourneyKit.mover(root, TourneyKit.OBST_LAYER, "Door%d_%d" % [k, j])
 				b.position = Vector3(bx, 1.3, z)
-				var col: Color = [TourneyKit.PINK, TourneyKit.LEMON, TourneyKit.GRAPE][(j + k) % 3]
-				TourneyKit.box(b, Vector3(4.6, 2.6, 1.4), Transform3D(), TourneyKit.gloss(col, 0.25), b)
+				var col: Color = [TourneyKit.PINK, TourneyKit.LEMON, TourneyKit.CYAN][(j + k) % 3]
+				TourneyKit.box(b, Vector3(4.6, 2.6, 1.4), Transform3D(), TourneyKit.hazard(col, TourneyKit.NAVY if col != TourneyKit.PINK else TourneyKit.LIME, 1.1), b)
 				TourneyKit.box(b, Vector3(4.7, 0.3, 1.5), Transform3D(Basis(), Vector3(0.0, 1.2, 0.0)), TourneyKit.glow(TourneyKit.CREAM, 1.2), null, false)
 				blocks.append([b, bx, 2.8, per, ph + (PI if j == 1 else 0.0)])
 			rows.append([z, blocks, []])
@@ -942,10 +945,10 @@ class CrumbleSeg:
 
 	func build(_r: RandomNumberGenerator) -> void:
 		kind = "crumble"
-		label = "Crumble Bridge"
+		label = "Collapse"
 		length = ROWS * TL
 		width = COLS * TW
-		sign_board("CRUMBLE BRIDGE", TourneyKit.LEMON)
+		sign_board("COLLAPSE", TourneyKit.TANGERINE)
 		for row in ROWS:
 			for col in COLS:
 				var x := -width * 0.5 + TW * (col + 0.5)
@@ -1031,10 +1034,10 @@ class TiltSeg:
 
 	func build(r: RandomNumberGenerator) -> void:
 		kind = "tilt"
-		label = "Tip Top"
+		label = "Tilt Deck"
 		length = 3 * DL + 1.0
 		width = 18.0
-		sign_board("TIP TOP", TourneyKit.LIME)
+		sign_board("TILT DECK", TourneyKit.LEMON)
 		for k in 3:
 			var z := -0.5 - DL * (k + 0.5)
 			var b := TourneyKit.mover(root, TourneyKit.FLOOR_LAYER, "Tilt%d" % k)
@@ -1080,14 +1083,14 @@ class BridgeSeg:
 
 	func build(r: RandomNumberGenerator) -> void:
 		kind = "bridge"
-		label = "Shifty Bridges"
+		label = "Shifting Lanes"
 		length = GAP + 12.0
 		width = 24.0
 		deck(Vector2(width, 6.0), -3.0, TourneyKit.PINK, TourneyKit.CREAM, TourneyKit.LEMON, 0, 2.0)
 		deck(Vector2(width, 6.0), -length + 3.0, TourneyKit.PINK, TourneyKit.CREAM, TourneyKit.LEMON, 0, 2.0)
 		keel(Vector2(width, 6.0), -3.0)
 		keel(Vector2(width, 6.0), -length + 3.0)
-		sign_board("SHIFTY BRIDGES", TourneyKit.PINK)
+		sign_board("SHIFTING LANES", TourneyKit.PINK)
 		var per := r.randf_range(5.5, 7.0)
 		var ph := r.randf() * TAU
 		for k in 2:
@@ -1142,10 +1145,10 @@ class BlinkSeg:
 
 	func build(r: RandomNumberGenerator) -> void:
 		kind = "blink"
-		label = "Now You See It"
+		label = "Blackout"
 		length = ROWS * TL + 4.0
 		width = COLS * TW
-		sign_board("NOW YOU SEE IT", TourneyKit.GRAPE)
+		sign_board("BLACKOUT", TourneyKit.CYAN)
 		deck(Vector2(width, 2.0), -1.0, TourneyKit.GRAPE, TourneyKit.CREAM, TourneyKit.LEMON, 4, 2.0)
 		deck(Vector2(width, 2.0), -length + 1.0, TourneyKit.GRAPE, TourneyKit.CREAM, TourneyKit.LEMON, 4, 2.0)
 		var shift := r.randf()
@@ -1212,11 +1215,18 @@ class BlinkSeg:
 		return {"x": -width * 0.5 + TW * (best + 0.5), "cap": cap, "look": 6.0}
 
 
-## Strike Zone: four lanes, giant balls rolling back down them at the
-## drivers. Weave between the lanes and time the gaps; a hit bowls you
-## back and sideways. Every ball is a pure function of the round clock.
+## Tyre Run (kind "strike"): four lanes, giant truck tyres rolling back
+## down them at the drivers. Weave between the lanes and time the gaps; a
+## hit throws you back and sideways. Every tyre is a pure function of the
+## round clock (the code still calls them balls: the collision is a sphere).
 class StrikeSeg:
 	extends Seg
+	static var TYRE_MAT: StandardMaterial3D = _tyre_mat()
+	static func _tyre_mat() -> StandardMaterial3D:
+		var m := StandardMaterial3D.new()
+		m.albedo_color = Color(0.045, 0.045, 0.05)
+		m.roughness = 0.88
+		return m
 	var balls: Array = []     # [body, lane x, speed, phase, spin node]
 	var _hit := {}
 	const BR := 2.2           # ball radius
@@ -1226,32 +1236,32 @@ class StrikeSeg:
 
 	func build(r: RandomNumberGenerator) -> void:
 		kind = "strike"
-		label = "Strike Zone"
+		label = "Tyre Run"
 		length = 72.0
 		width = 20.0
 		far = -length + 5.0
 		deck(Vector2(width, length), -length * 0.5, TourneyKit.GRAPE, TourneyKit.CREAM, TourneyKit.LEMON, 1, 5.0)
 		keel(Vector2(width, length), -length * 0.5)
 		rails(-0.5, -length + 0.5, width * 0.5)
-		sign_board("STRIKE ZONE", TourneyKit.BERRY)
+		sign_board("TYRE RUN", TourneyKit.LEMON)
 		# Lane lines (paint) and a gutter glow at each end.
 		for k in range(1, LANES.size()):
 			var lx := (float(LANES[k - 1]) + float(LANES[k])) * 0.5
 			TourneyKit.box(root, Vector3(0.18, 0.04, length - 6.0), Transform3D(Basis(), Vector3(lx, 0.03, -length * 0.5)), TourneyKit.glow(TourneyKit.CREAM, 0.9), null, false)
 		for gz in [IN + 1.0, far - 1.6]:
 			TourneyKit.box(root, Vector3(width - 1.2, 0.05, 0.7), Transform3D(Basis(), Vector3(0.0, 0.03, gz)), TourneyKit.glow(TourneyKit.PINK, 2.2), null, false)
-		# Giant pins standing either side of the exit (looks only).
-		for s in [-1.0, 1.0]:
-			for k in 3:
-				var px: float = s * (width * 0.5 + 2.4 + k * 2.2)
-				var pz := -length + 4.0 + k * 1.8
-				TourneyKit.cyl(root, 0.55, 0.85, 3.6, Transform3D(Basis(), Vector3(px, 1.8, pz)), TourneyKit.gloss(TourneyKit.CREAM, 0.2), 14)
-				TourneyKit.cyl(root, 0.62, 0.62, 0.35, Transform3D(Basis(), Vector3(px, 2.6, pz)), TourneyKit.gloss(TourneyKit.BERRY, 0.25), 14)
-				TourneyKit.sphere(root, 0.62, Transform3D(Basis(), Vector3(px, 3.9, pz)), TourneyKit.gloss(TourneyKit.CREAM, 0.2))
+		# Traffic cones lined up either side of the exit (looks only).
+		for sd in [-1.0, 1.0]:
+			for k in 4:
+				var px: float = sd * (width * 0.5 + 1.6 + (k % 2) * 1.4)
+				var pz := -length + 3.0 + k * 1.6
+				TourneyKit.cyl(root, 0.08, 0.5, 1.5, Transform3D(Basis(), Vector3(px, 0.75, pz)), TourneyKit.gloss(TourneyKit.TANGERINE, 0.4), 12)
+				TourneyKit.cyl(root, 0.24, 0.31, 0.22, Transform3D(Basis(), Vector3(px, 0.95, pz)), TourneyKit.gloss(TourneyKit.LIME, 0.3), 12)
+				TourneyKit.box(root, Vector3(1.1, 0.08, 1.1), Transform3D(Basis(), Vector3(px, 0.04, pz)), TourneyKit.gloss(TourneyKit.NAVY, 0.6), null, false)
 		# One ball a lane, spread evenly down the deck (shuffled order), so
 		# there's always a lane with its ball well out of the way. (Two a
 		# lane met a car every ~1.4 s: nobody got through.)
-		var cols := [TourneyKit.BERRY, TourneyKit.GRAPE, TourneyKit.CYAN, TourneyKit.TANGERINE]
+		var cols := [TourneyKit.LEMON, TourneyKit.PINK, TourneyKit.LEMON, TourneyKit.PINK]
 		var order := [0, 1, 2, 3]
 		for i in order.size():
 			var j := r.randi_range(i, order.size() - 1)
@@ -1263,8 +1273,13 @@ class StrikeSeg:
 			var b := TourneyKit.mover(root, TourneyKit.OBST_LAYER, "Ball%d" % li)
 			var spin := Node3D.new()
 			b.add_child(spin)
-			TourneyKit.sphere(spin, BR, Transform3D(), TourneyKit.gloss(cols[li], 0.12, 0.2))
-			TourneyKit.ring(spin, BR * 1.01, 0.16, Transform3D(Basis(Vector3.FORWARD, PI * 0.5), Vector3.ZERO), TourneyKit.glow(TourneyKit.LEMON, 1.8))
+			# A giant truck tyre on its tread (axle across the lane), a silver
+			# hub and an amber hazard band on each wall.
+			var ax := Basis(Vector3.FORWARD, PI * 0.5)
+			TourneyKit.cyl(spin, BR, BR, 3.6, Transform3D(ax, Vector3.ZERO), TYRE_MAT, 28)
+			TourneyKit.cyl(spin, BR * 0.5, BR * 0.5, 3.7, Transform3D(ax, Vector3.ZERO), TourneyKit.gloss(TourneyKit.CYAN, 0.25, 0.8), 16)
+			for sw in [-1.0, 1.0]:
+				TourneyKit.ring(spin, BR * 0.78, 0.12, Transform3D(ax, Vector3(sw * 1.82, 0.0, 0.0)), TourneyKit.glow(cols[li], 1.6))
 			var cs := CollisionShape3D.new()
 			var sh := SphereShape3D.new()
 			sh.radius = BR
@@ -1367,10 +1382,10 @@ class JumpSeg:
 
 	func build(_r: RandomNumberGenerator) -> void:
 		kind = "jump"
-		label = "Leap of Faith"
+		label = "The Gap"
 		width = 18.0
 		length = RUN + RAMP + GAP + LAND
-		sign_board("LEAP OF FAITH", TourneyKit.TANGERINE)
+		sign_board("THE GAP", TourneyKit.PINK)
 		deck(Vector2(width, RUN), -RUN * 0.5, TourneyKit.TANGERINE, TourneyKit.CREAM, TourneyKit.LEMON, 2, 3.0)
 		keel(Vector2(width, RUN), -RUN * 0.5)
 		rails(-0.5, -RUN, width * 0.5)

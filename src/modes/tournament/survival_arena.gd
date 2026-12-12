@@ -1,7 +1,7 @@
 class_name TourneySurvival
 extends Node3D
 ## Round types 2 and 3: survival in the sky.
-##   tiles   "Tile Drop": stacked floors of hex tiles; a tile drops a moment
+##   tiles   "Meltdown": stacked floors of steel hex plates; a plate heats and drops a moment
 ##           after a car touches it. Fall through the bottom floor and you're out.
 ##   spin    "Spin Out": a disc with a sweeper bar turning ever faster round a
 ##           pillar, while the rim falls away sector by sector.
@@ -55,8 +55,8 @@ func build(seed: int, p_variant: String, final_round: bool) -> TourneySurvival:
 	if variant == "tiles":
 		layers = 3
 		radius = 25.0 if final_round else 30.0
-		title = "Tile Drop"
-		rule = "Tiles drop after you touch them. Don't fall through the bottom floor."
+		title = "Meltdown"
+		rule = "Plates heat up and drop once you drive on them. Don't fall through the bottom floor."
 		_build_tiles()
 	else:
 		radius = SPIN_R
@@ -103,7 +103,8 @@ func _build_tiles() -> void:
 	hm.rings = 1
 	var mat := StandardMaterial3D.new()
 	mat.vertex_color_use_as_albedo = true
-	mat.roughness = 0.35
+	mat.roughness = 0.45
+	mat.metallic = 0.35
 	mat.emission_enabled = true
 	mat.emission = Color(0.0, 0.0, 0.0)
 	var n := int(ceil(radius / HEX)) + 2
@@ -185,16 +186,18 @@ func _tile_xf(tl: Dictionary, age: float) -> Transform3D:
 
 
 func _tile_col(k: int, tl: Dictionary, age: float) -> Color:
-	var base: Color = _layer_cols[k % 3]
-	var shade := 0.82 + 0.18 * float((int(tl["q"]) * 7 + int(tl["r"]) * 3) % 3) / 2.0
+	# Steel hex plates, each floor tinted its own colour (red, silver, amber).
+	var base: Color = TourneyKit.GRAPE.lerp(_layer_cols[k % 3], 0.3)
+	var shade := 0.85 + 0.3 * float((int(tl["q"]) * 7 + int(tl["r"]) * 3) % 3) / 2.0
 	var c := base * shade
 	c.a = 1.0
 	if int(tl["state"]) == 1:
-		c = c.lerp(Color(1, 1, 1), 0.4 + 0.4 * sin(age * 40.0))
+		# About to go: white-hot, flickering.
+		c = Color(1.0, 0.55, 0.2).lerp(Color(1, 0.95, 0.85), 0.5 + 0.5 * sin(age * 40.0))
 	elif float(tl.get("wear", 0.0)) > 0.0:
-		# Worn: darker and redder the closer it is to going.
+		# Driven on: heating up, dull red to orange the closer it is to going.
 		var w := clampf(float(tl["wear"]) / WEAR, 0.0, 1.0)
-		c = c.lerp(Color(0.55, 0.08, 0.12), w * 0.6)
+		c = c.lerp(Color(0.95, 0.32, 0.06), 0.12 + w * 0.75)
 	return c
 
 
@@ -339,8 +342,8 @@ func _build_spin(final_round: bool) -> void:
 	body.add_child(pc)
 	_spin_dir = 1.0 if rng.randf() < 0.5 else -1.0
 	_omega = 0.62 if final_round else 0.5
-	_bar = _make_bar("Sweeper", SPIN_R - 0.5, TourneyKit.PINK)
-	_bar2 = _make_bar("Sweeper2", SPIN_R * 0.62, TourneyKit.CYAN)
+	_bar = _make_bar("Sweeper", SPIN_R - 0.5, TourneyKit.LEMON)
+	_bar2 = _make_bar("Sweeper2", SPIN_R * 0.62, TourneyKit.PINK)
 	_bar2.position.y = -3.0
 	_bar2.visible = false
 
@@ -348,7 +351,7 @@ func _build_spin(final_round: bool) -> void:
 func _make_bar(nm: String, reach: float, col: Color) -> AnimatableBody3D:
 	var b := TourneyKit.mover(self, TourneyKit.OBST_LAYER, nm)
 	b.position = Vector3(0.0, 1.0, 0.0)
-	TourneyKit.box(b, Vector3(reach * 2.0, 1.2, 1.4), Transform3D(), TourneyKit.gloss(col, 0.25), b)
+	TourneyKit.box(b, Vector3(reach * 2.0, 1.2, 1.4), Transform3D(), TourneyKit.hazard(col, TourneyKit.NAVY if col != TourneyKit.PINK else TourneyKit.LIME), b)
 	for s in [-1.0, 1.0]:
 		TourneyKit.box(b, Vector3(1.8, 1.3, 1.5), Transform3D(Basis(), Vector3(s * (reach - 1.0), 0.0, 0.0)), TourneyKit.glow(TourneyKit.LEMON, 2.2), null, false)
 	return b
@@ -495,18 +498,13 @@ func _spin_solid(p: Vector3) -> bool:
 # ------------------------------------------------------------------ common
 
 func _dress() -> void:
-	# Floating hoops and balloons round the arena (looks only).
-	var cols := [TourneyKit.PINK, TourneyKit.CYAN, TourneyKit.LEMON, TourneyKit.LIME, TourneyKit.GRAPE]
-	for k in 10:
-		var a := TAU * k / 10.0 + rng.randf() * 0.3
-		var rr := radius + rng.randf_range(14.0, 26.0)
-		var p := Vector3(cos(a) * rr, rng.randf_range(-6.0, 12.0), sin(a) * rr)
-		if k % 2 == 0:
-			var b := TourneyKit.sphere(self, rng.randf_range(2.4, 3.8), Transform3D(Basis().scaled(Vector3(1, 1.2, 1)), p), TourneyKit.gloss(cols[k % cols.size()], 0.18))
-			b.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		else:
-			var ring := TourneyKit.ring(self, 4.5, 0.35, Transform3D(Basis(Vector3.UP, a) * Basis(Vector3.RIGHT, PI * 0.5), p), TourneyKit.glow(cols[k % cols.size()], 2.2))
-			ring.set_meta("spin", rng.randf_range(-0.5, 0.5))
+	# Floodlight towers round the arena, rising out of the drop (looks only).
+	var low := lowest_y()
+	for k in 8:
+		var a := TAU * (k + 0.5) / 8.0 + rng.randf_range(-0.12, 0.12)
+		var rr := radius + rng.randf_range(10.0, 16.0)
+		var base := Vector3(cos(a) * rr, low - 30.0, sin(a) * rr)
+		TourneyKit.floodlight(self, base, -base.y + rng.randf_range(10.0, 16.0), Vector3.ZERO)
 
 
 func lowest_y() -> float:

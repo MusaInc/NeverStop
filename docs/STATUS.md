@@ -1,3 +1,38 @@
+# Status: 2026-12-12, second pass (CPUs, title overhaul, tournament look, Mammoth glass; branch `perf-overhaul`)
+
+Owner: "a yellow CPU van always has a dodgy front window; CPUs aren't good
+enough in other game modes, make them smarter; overhaul the main menu
+(premium, restrained, keep the live background and the NS logo; mode
+cards with previews, modern PLAY / progression / currency / nav, switch
+vehicle from the menu, transitions, touch feedback, iPhone + iPad, no
+performance regressions); the Sky Tournament should match the game rather
+than copy another game's design".
+
+- **Mammoth (the yellow cab-over truck):** its clear cab glass showed a bare,
+  hollow cab, so the windscreen read as half missing. Drawn sealed now
+  (tinted glass tracing a cabin, `CarVisual.SEALED_CAB`).
+- **Smarter CPUs.** Sky Arena: brake and steer in after landing a hit near a
+  drop, charge only if they can stop before the edge, quicker targeting and
+  dodging. 8 seeds: self-falls 10 → 2, follow-offs 7 → 4, matches 40 → 64 s
+  (`tools/arena_eval.sh`). Tournament survival: deadly-ground lookahead,
+  predicted sweeper positions, a stopping-distance speed cap, a pull off the
+  rim and reversing out when nosed at a drop. Median time out: Spin Out
+  20/30 → 39 s, Meltdown 18/29 → 25/42 s (`tools/tourney_surv_summary.py`).
+  `ARENA_OLD_BOTS=1` / `TOURNEY_OLD_BOTS=1` bring back the old driving for A/B.
+- **Title screen overhaul:** smaller NS mark; one slim line for rank, cash and
+  settings; preview cards in each mode's colour (Pursuit red, Sky Arena cyan,
+  Sky Tournament gold) that open wide with the mode's line; objective and
+  reward chips; a silver PLAY carrying what it starts; plain icon + word
+  navigation; a car switcher (owned cars; the attract car swaps once you stop
+  tapping). Press feedback everywhere; a size up on tall (iPad) canvases.
+  Background untouched. Test 9d covers the switcher.
+- **Sky Tournament look:** steel decks, kerbs, hazard paint, LED strips,
+  floodlight towers instead of balloons and rings; tyres and cones instead of
+  bowling balls and pins; wrecking drums instead of hammers; obstacles renamed
+  (Roadblock, Wrecking Crew, Crane Sweep, Tyre Run, Meltdown...; `kind` ids
+  unchanged). The title's tournament card is a new frame of it.
+- Tests: unit 66/66; game 25/28 in the full run, the 3 failures (2h, 2j, 2k: pursuit tests, code not touched here) passed on rerun. Not played on a device.
+
 # Status: 2026-12-12 (Sky Tournament pass + mode art + garage floor, branch `perf-overhaul`)
 
 Owner: "make big improvements to the sky tournament, improve the main menu

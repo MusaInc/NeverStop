@@ -1,24 +1,32 @@
 class_name TourneyKit
 extends RefCounted
-## Shared building blocks for the Sky Tournament courses: game-show
-## materials (one shader for every deck), boxes/discs with collision, and
-## kinematic bodies for anything that moves.
+## Shared building blocks for the Sky Tournament courses: materials (one
+## shader for every deck), boxes/discs with collision, and kinematic bodies
+## for anything that moves.
+##
+## Look (2026-12-12, "match the game"): NEVER STOP's own street-racing
+## identity, not a pastel game show. Graphite steel decks with an asphalt
+## grain and plate seams, painted markings, red-and-white kerbs, hazard
+## amber on anything that moves, LED strips and floodlight towers. The
+## colour names are kept (they're used everywhere) but now mean the
+## brand's palette - see the comment on each.
 
 ## Floors: cars' wheel rays hit layers 1 and 4; bodies collide with 1.
 const FLOOR_LAYER := 1 | (1 << 3)
 ## Moving obstacles (hammers, beams, barriers): bodies only.
 const OBST_LAYER := 1
 
-const PINK := Color("#FF3D8B")
-const CYAN := Color("#22D3FF")
-const LEMON := Color("#FFD60A")
-const LIME := Color("#7CF24A")
-const GRAPE := Color("#8B5CFF")
-const TANGERINE := Color("#FF8A1F")
-const MINT := Color("#2BF0B5")
-const CREAM := Color("#FFF4E0")
-const NAVY := Color("#1B1F3B")
-const BERRY := Color("#C21E56")
+const PINK := Color("#E10A14")       # brand red (kerbs, LEDs, signs)
+const CYAN := Color("#BFC6CF")       # brushed silver
+const LEMON := Color("#FFB000")      # hazard amber (anything that moves / hurts)
+const LIME := Color("#EEF0F2")       # line white
+const GRAPE := Color("#3A3F47")      # gunmetal
+const TANGERINE := Color("#FF5A00")  # safety orange
+const MINT := Color("#7E8792")       # titanium
+const CREAM := Color("#DCDAD4")      # concrete
+const NAVY := Color("#101216")       # near black (keels, gantries)
+const BERRY := Color("#9A0B12")      # deep red
+const GO := Color("#3BE07F")         # go / qualified (lights, HUD)
 
 const DECK_SHADER := """
 shader_type spatial;
@@ -44,43 +52,59 @@ void vertex() {
 void fragment() {
 	vec3 c;
 	float em = 0.0;
+	float rough = 0.55;
 	if (ln.y > 0.5) {
-		float s = 0.0;
+		// A steel sky deck: dark asphalt grain over the deck's own tint, plate
+		// seams every 6 m, then the pattern as paint in col_a.
+		vec2 q = lp.xz;
+		float grain = fract(sin(dot(floor(q * 7.0), vec2(12.9898, 78.233))) * 43758.5453);
+		vec3 base = mix(vec3(0.085, 0.09, 0.098), col_a.rgb * 0.5, 0.16) * (0.9 + 0.14 * grain);
+		vec2 g = abs(fract(q / 6.0 - 0.5) - 0.5) * 6.0;
+		base *= 1.0 - 0.3 * (1.0 - smoothstep(0.0, 0.05, min(g.x, g.y)));
+		float mark = 0.0;
 		if (pattern < 0.5) {
-			s = step(0.5, fract(lp.z / stripe));
+			mark = step(fract(lp.z / stripe), 0.1);
 		} else if (pattern < 1.5) {
-			s = mod(floor(lp.x / stripe) + floor(lp.z / stripe), 2.0);
+			float s = mod(floor(lp.x / stripe) + floor(lp.z / stripe), 2.0);
+			// Thin squares (a finish line) are a true chequer; big ones a faint grid.
+			mark = stripe < 1.5 ? s : s * 0.22;
 		} else if (pattern < 2.5) {
-			s = step(0.5, fract((lp.z + abs(lp.x) * 0.7) / stripe));
+			mark = step(fract((lp.z + abs(lp.x) * 0.7) / stripe), 0.16);
 		} else if (pattern < 3.5) {
-			s = step(0.5, fract(length(lp.xz) / stripe));
+			mark = step(fract(length(lp.xz) / stripe), 0.09);
 		}
-		c = mix(col_a.rgb, mix(col_a.rgb, col_b.rgb, 0.55), s);
+		c = stripe < 1.5 && pattern > 0.5 && pattern < 1.5 ? mix(col_b.rgb, col_a.rgb, mark) : mix(base, col_a.rgb, mark * 0.85);
+		// The edge: a red-and-white kerb (the deck's edge colour and white).
 		float e;
+		float along;
 		if (radius > 0.0) {
 			e = length(lp.xz) - (radius - band);
+			along = atan(lp.z, lp.x) * radius;
 		} else {
 			e = max(abs(lp.x) - (half_size.x - band), abs(lp.z) - (half_size.y - band));
+			along = abs(lp.x) - (half_size.x - band) > abs(lp.z) - (half_size.y - band) ? lp.z : lp.x;
 		}
 		float eb = step(0.0, e);
-		c = mix(c, edge.rgb, eb);
-		em = eb * glow;
-		// Soft grime toward the middle so big decks don't read flat.
-		c *= 0.92 + 0.08 * sin(lp.x * 0.37 + lp.z * 0.21);
+		float kb = step(0.5, fract(along / 1.6));
+		c = mix(c, mix(edge.rgb, vec3(0.92, 0.92, 0.9), kb), eb);
+		em = eb * glow * (1.0 - kb);
+		rough = mix(0.82, 0.45, max(mark * 0.85, eb));
 	} else if (ln.y < -0.5) {
 		c = side.rgb * 0.7;
 	} else {
-		c = side.rgb;
-		float strip = step(abs(lp.y + 0.35), 0.12);
+		// Gunmetal fascia with an LED strip in the edge colour.
+		c = mix(side.rgb, vec3(0.16, 0.17, 0.19), 0.6);
+		float strip = step(abs(lp.y + 0.35), 0.09);
 		c = mix(c, edge.rgb, strip);
-		em = strip * (0.6 + glow * 2.0);
+		em = strip * (0.8 + glow * 2.0);
+		rough = 0.4;
 	}
 	c = mix(c, flash_col.rgb, flash);
 	ALBEDO = c;
-	ROUGHNESS = 0.5;
-	SPECULAR = 0.45;
+	ROUGHNESS = rough;
+	SPECULAR = 0.4;
 	// After dark the stage is floodlit: the deck carries a little of its own colour.
-	EMISSION = edge.rgb * em * 1.6 + flash_col.rgb * flash * 0.8 + c * glow * 0.26;
+	EMISSION = edge.rgb * em * 1.6 + flash_col.rgb * flash * 0.8 + c * glow * 0.3;
 }
 """
 
@@ -121,15 +145,61 @@ static func gloss(c: Color, rough := 0.35, metal := 0.0) -> StandardMaterial3D:
 	# After dark the floodlights carry the obstacles too (they read as
 	# dark lumps against the night sky otherwise).
 	m.emission = c * (0.05 + 0.13 * glow_amount)
-	# Game-show plastic: a soft rim of sky light on every edge and a thin
-	# clear coat, so blocks and posts read as shaped, glossy props rather
-	# than flat boxes (cheap: no textures, no extra passes).
+	# Painted steel: a little metal, a satin coat and a faint rim of sky
+	# light so posts and blocks read as shaped (no textures, no passes).
+	m.metallic = maxf(metal, 0.25)
+	m.roughness = maxf(rough, 0.3)
 	m.rim_enabled = true
-	m.rim = 0.45
-	m.rim_tint = 0.35
+	m.rim = 0.2
+	m.rim_tint = 0.5
 	m.clearcoat_enabled = true
-	m.clearcoat = 0.55
-	m.clearcoat_roughness = 0.2
+	m.clearcoat = 0.3
+	m.clearcoat_roughness = 0.35
+	_mats[key] = m
+	return m
+
+
+const HAZARD_SHADER := """
+shader_type spatial;
+uniform vec4 col_a : source_color;
+uniform vec4 col_b : source_color;
+uniform float stripe = 0.8;
+uniform float glow = 0.0;
+varying vec3 op;
+varying vec3 on;
+void vertex() {
+	op = VERTEX;
+	on = NORMAL;
+}
+void fragment() {
+	// Diagonal hazard bands on the sides, the plain colour on top.
+	float s = step(0.5, fract((op.x + op.y + op.z) / stripe));
+	vec3 c = abs(on.y) > 0.6 ? col_a.rgb * 0.85 : mix(col_a.rgb, col_b.rgb, s);
+	ALBEDO = c;
+	METALLIC = 0.2;
+	ROUGHNESS = 0.42;
+	SPECULAR = 0.45;
+	EMISSION = c * (0.05 + 0.13 * glow);
+}
+"""
+static var _hazard_shader: Shader
+
+
+## Hazard paint for anything that moves or blocks the way: diagonal bands of
+## a and b (amber/black, red/white), object space so they ride with it.
+static func hazard(a: Color, b := Color("#15171B"), stripe := 0.8) -> ShaderMaterial:
+	var key := "h%s_%s_%.2f_%.2f" % [a.to_html(), b.to_html(), stripe, glow_amount]
+	if _mats.has(key):
+		return _mats[key]
+	if _hazard_shader == null:
+		_hazard_shader = Shader.new()
+		_hazard_shader.code = HAZARD_SHADER
+	var m := ShaderMaterial.new()
+	m.shader = _hazard_shader
+	m.set_shader_parameter("col_a", a)
+	m.set_shader_parameter("col_b", b)
+	m.set_shader_parameter("stripe", stripe)
+	m.set_shader_parameter("glow", glow_amount)
 	_mats[key] = m
 	return m
 
@@ -313,6 +383,25 @@ static func rail(parent: Node3D, body: CollisionObject3D, a: Vector3, b: Vector3
 	mmi.material_override = m
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mmi)
+
+
+## A floodlight tower standing up out of the drop beside a deck: a slim
+## gunmetal mast, a lamp head angled at `look` (parent-local), a red air
+## beacon on top. Looks only; ~5 draws.
+static func floodlight(parent: Node3D, base: Vector3, h: float, look: Vector3) -> void:
+	var mast := cyl(parent, 0.22, 0.34, h, Transform3D(Basis(), base + Vector3.UP * h * 0.5), gloss(GRAPE, 0.45), 8)
+	mast.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var top := base + Vector3.UP * h
+	var d := look - top
+	d.y = 0.0
+	var yaw := atan2(d.x, d.z)
+	var hb := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, 0.35)
+	var head := box(parent, Vector3(3.2, 1.6, 0.5), Transform3D(hb, top + Vector3.UP * 0.6), gloss(NAVY, 0.5), null, false)
+	head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var face := box(parent, Vector3(2.9, 1.3, 0.06), Transform3D(hb, top + Vector3.UP * 0.6 + hb.z * 0.28), glow(Color(1.0, 0.97, 0.9), 2.6), null, false)
+	face.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var bc := sphere(parent, 0.22, Transform3D(Basis(), top + Vector3.UP * 1.65), glow(PINK, 3.0))
+	bc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 
 ## Paint every deck shader under `root` with this round's edge glow.

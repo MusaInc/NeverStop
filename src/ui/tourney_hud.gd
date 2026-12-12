@@ -363,7 +363,7 @@ func _draw_top(vp: Vector2, s: Rect2) -> void:
 		var x0 := cx - k * (pw2 + 3.0) * 0.5
 		for i in k:
 			var on := i < q
-			var col := TourneyKit.LIME if on else Color(1, 1, 1, 0.16)
+			var col := TourneyKit.GO if on else Color(1, 1, 1, 0.16)
 			if on and t.finish_order[i] == t.me:
 				col = TourneyKit.LEMON
 			UiStyle.slant(self, Rect2(x0 + i * (pw2 + 3.0), y + 34, pw2, 8), col, 0.4)
@@ -456,7 +456,7 @@ func _draw_spectate(vp: Vector2, s: Rect2) -> void:
 	var y := s.end.y - 58.0
 	var head := "QUALIFIED  ·  WAITING FOR THE ROUND" if t.me.state == "done" else "ELIMINATED  ·  SPECTATING"
 	var hw := UiStyle.text_width(head, 13, "caps")
-	UiStyle.text(self, Vector2(vp.x * 0.5 - hw * 0.5, y - 12), head, 13, TourneyKit.LIME if t.me.state == "done" else UiStyle.RED_HOT, "caps")
+	UiStyle.text(self, Vector2(vp.x * 0.5 - hw * 0.5, y - 12), head, 13, TourneyKit.GO if t.me.state == "done" else UiStyle.RED_HOT, "caps")
 	if fc == null:
 		return
 	var r := Rect2(vp.x * 0.5 - 148, y, 296, 48)
@@ -490,7 +490,7 @@ func _draw_round_over(vp: Vector2, s: Rect2) -> void:
 		var r := Rect2(x0 + (i % cols) * (cw + 8.0), y0 + 50.0 + (i / cols) * 34.0, cw, 28)
 		var ai := clampf((f - 0.3 - i * 0.04) / 0.2, 0.0, 1.0)
 		UiStyle.slant(self, r, Color(UiStyle.BLACK, 0.74 * ai), 0.18)
-		UiStyle.slant(self, Rect2(r.position, Vector2(5, r.size.y)), Color(TourneyKit.LIME if q else UiStyle.RED, ai), 0.18)
+		UiStyle.slant(self, Rect2(r.position, Vector2(5, r.size.y)), Color(TourneyKit.GO if q else UiStyle.RED, ai), 0.18)
 		var nm := rc.label()
 		UiStyle.text(self, r.position + Vector2(14, 19), ("%d  " % (i + 1) if q else "×  ") + nm, 14,
 			Color(TourneyKit.LEMON if rc == t.me else UiStyle.WHITE, ai * (1.0 if q else 0.6)), "semibold")

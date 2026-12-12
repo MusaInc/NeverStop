@@ -1,6 +1,6 @@
 # Sky Tournament
 
-24 drivers, three rounds on game-show stages above the clouds, one crown.
+24 drivers, three rounds on steel sky circuits above the city, one crown.
 Replaced Rooftop Rumble in 3.3.0. Entirely offline: the other 23 drivers
 are AI. The code is laid out so that online play can be added later without
 rewriting the rounds (see *Multiplayer seam* below).
@@ -10,8 +10,19 @@ rewriting the rounds (see *Multiplayer seam* below).
 | Round | Stage | Entrants | Rule | Through |
 |---|---|---|---|---|
 | 1 | Obstacle race (`TourneyRace`) | 24 | First 16 over the finish line qualify (time limit 3:00; at the limit the furthest along fill any places left) | 16 |
-| 2 | Survival (`TourneySurvival`: Tile Drop or Spin Out) | 16 | Last 8 on the stage qualify (sudden death at 70 s; at 2:40 the lowest drop out) | 8 |
+| 2 | Survival (`TourneySurvival`: Meltdown or Spin Out) | 16 | Last 8 on the stage qualify (sudden death at 70 s; at 2:40 the lowest drop out) | 8 |
 | Final | Survival (the other stage, harder) | 8 | Last car standing wins (sudden death at 55 s) | 1 |
+
+## Look (2026-12-12)
+The stages wear NEVER STOP's own street-racing look, not a pastel game show
+(the first version read as a copy of another game): graphite steel decks
+with an asphalt grain, plate seams and painted markings, red-and-white
+kerbs, gunmetal fascias with LED strips, hazard paint (amber/black,
+red/white) on anything that moves or blocks the way, and floodlight towers
+rising out of the drop. `TourneyKit` keeps its old colour names (PINK,
+LEMON, ...) but they now hold the brand palette (comment on each); `GO` is
+the green for start lights and "qualified". Obstacles were renamed to fit:
+the code's `kind` ids are unchanged.
 
 Each tournament draws a sky (sunset, dusk or night; clear weather), a course
 and the order of the two survival stages from its seed. The city's own time
@@ -21,29 +32,29 @@ and weather are put back afterwards.
 Start grid (24 slots, 4 abreast), then six obstacles drawn from ten, with a
 short run deck (a checkpoint, sometimes with boost chevrons) before each one,
 gentle bends (±26°) between, and the finish arch. The jump is never first or
-last. Hammers, turntables, the bridges and Strike Zone are never first either: the first
+last. Wrecking Crew, Turntables, the bridges and Tyre Run are never first either: the first
 obstacle has to take all 24 cars at once.
 
-| Obstacle | What it does |
+| Obstacle (`kind`) | What it does |
 |---|---|
-| Spin Cycle | Three turntables in a row; you cross between them at the neck in the middle |
-| Hammer Time | Three pendulum hammers swinging across a railed deck; a full-speed hit hops the rail |
-| The Sweeper | A round deck with a kerb and one or two spinning bars |
-| Gatecrashers | Four rows of sliding blocks; find the gap |
-| Crumble Floor | Tiles shake and fall after you touch them, back after 6 s |
-| See-Saws | Three slick tilting platforms |
-| Shifty Bridges | Two planks shuttling side to side across a gap |
-| Blink Floor | Tiles that vanish and come back in a rolling pattern (warned before they go) |
-| Leap of Faith | A run-up that sets everyone to the same take-off speed, a kicker and an 18 m gap |
-| Strike Zone | Four lanes, one giant ball rolling back down each (spread evenly, so one lane is always clear); a hit bowls you back and sideways |
+| Turntables (`spin`) | Three turntables in a row; you cross between them at the neck in the middle |
+| Wrecking Crew (`hammer`) | Three steel wrecking drums swinging across a railed deck; a full-speed hit hops the rail |
+| Crane Sweep (`sweep`) | A round deck with a kerb and one or two hazard-striped booms turning |
+| Roadblock (`gates`) | Four rows of sliding barrier boards; find the gap |
+| Collapse (`crumble`) | Plates shake and fall after you touch them, back after 6 s |
+| Tilt Deck (`tilt`) | Three slick tilting platforms |
+| Shifting Lanes (`bridge`) | Two planks shuttling side to side across a gap |
+| Blackout (`blink`) | Panels that switch off and come back in a rolling pattern (warned before they go) |
+| The Gap (`jump`) | A run-up that sets everyone to the same take-off speed, a kicker and an 18 m gap |
+| Tyre Run (`strike`) | Four lanes, one giant truck tyre rolling back down each (spread evenly, so one lane is always clear); a hit throws you back and sideways |
 
 A fall puts you back at your last checkpoint (the run deck before the
 obstacle). Bots that make no progress for 7 s are put back too.
 
 ### Survival stages
-- **Tile Drop**: three floors of hex tiles, 13 m apart, each with a low
-  kerb. A tile wears while a car sits on it (0.75 s of contact, darker and
-  redder as it goes), then shakes and drops. Driving through is safe for a
+- **Meltdown**: three floors of steel hex plates, 13 m apart, each with a
+  low kerb. A plate heats while a car is on it (dull red to orange as it
+  goes, white-hot just before), then shakes and drops. Driving through is safe for a
   while; stopping is not. Fall through the bottom floor and you're out. Tiles
   hold for 2.5 s after GO. Sudden death wears tiles faster and crumbles random
   ones.
@@ -57,12 +68,12 @@ Nothing on a survival stage moves or wears before GO.
 Each obstacle's `advise()` gives a bot a line and a speed cap. The rules
 that made round 1 finish properly (all 16 places by crossing the line, not
 the time limit):
-- **Wait short, then commit.** Timed obstacles (Door Dash, Hammer Time, The
+- **Wait short, then commit.** Timed obstacles (Roadblock, Wrecking Crew, The
   Sweeper) stop a bot short of the danger with room to steer, and never stop
   it inside the danger: a car that can't stop in time commits at speed.
 - **Judge at the crossing speed**, speeding up from the speed the bot has
   (`HammerSeg.arrival`), never at a waiting car's crawl (that deadlocked).
-- **Line up early.** Door Dash rows precompute their good lines (gaps open
+- **Line up early.** Roadblock rows precompute their good lines (gaps open
   and shut about fixed centres); a stopped car can't move sideways.
 - **Impatience.** No bot waits more than ~2.5–4 s for a perfect gap.
 - The previous deck asks the next obstacle with the real distance left, so

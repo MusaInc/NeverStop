@@ -3,7 +3,7 @@ extends Node3D
 ## Sky Tournament: 24 cars, three rounds above the clouds, one champion.
 ##
 ##   Round 1  obstacle race (TourneyRace): first 16 over the line qualify.
-##   Round 2  survival (TourneySurvival, Tile Drop or Spin Out): the last 8 on
+##   Round 2  survival (TourneySurvival, Meltdown or Spin Out): the last 8 on
 ##            the floor qualify.
 ##   Final    survival (the other arena, harder): the last car up wins.
 ##
@@ -631,7 +631,7 @@ func _qualify(rc: Racer) -> void:
 		player_qualified.emit(round_i, pos)
 		_spectate_next(1)
 	elif pos <= 3 or rc.info.get("persona", "") == "showboat":
-		_say("%s QUALIFIED  #%d" % [rc.label().to_upper(), pos], TourneyKit.LIME)
+		_say("%s QUALIFIED  #%d" % [rc.label().to_upper(), pos], TourneyKit.GO)
 	rc.out_t = 0.0
 
 
