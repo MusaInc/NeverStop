@@ -10,6 +10,11 @@ extends Node3D
 const DIR := "res://assets/vehicles/"
 const BEACON_SHADER := preload("res://src/vehicle/beacon.gdshader")
 const PAINT_SHADER := preload("res://src/vehicle/car_paint.gdshader")
+## Bodies whose see-through cab reads as a hollow shell (the Mammoth: a tall
+## cab-over box with a bare dash, so the windscreen looked half missing):
+## their clear glass is drawn sealed, tracing a cabin in these bounds
+## (model space, before cabin_box's inset: they land on the cab itself).
+const SEALED_CAB := {"mammoth": [Vector3(-1.15, 0.31, -2.55), Vector3(1.15, 2.61, -0.505)]}
 const GLASS_SHADER := preload("res://src/vehicle/car_glass.gdshader")
 const RUBBER_SHADER := preload("res://src/vehicle/wheel_rubber.gdshader")
 const ROTOR_SHADER := preload("res://src/vehicle/brake_rotor.gdshader")
@@ -450,6 +455,8 @@ func setup(p_car: Car) -> void:
 		for i in mesh.get_surface_count():
 			var src := mesh.surface_get_material(i)
 			var n := src.resource_name if src else ""
+			if n == "glass_clear" and SEALED_CAB.has(String(spec["body"])):
+				n = "glass"
 			has_clear_cabin = has_clear_cabin or n == "glass_clear"
 			var m: Material
 			match n:
@@ -486,9 +493,10 @@ func setup(p_car: Car) -> void:
 					if not _sealed_glass.has(key):
 						var sg := gm.duplicate() as ShaderMaterial
 						var bb := mesh.get_aabb()
+						var lim: Array = SEALED_CAB.get(key, [bb.position, bb.end])
 						sg.set_shader_parameter("sealed", true)
-						sg.set_shader_parameter("body_min", bb.position)
-						sg.set_shader_parameter("body_max", bb.end)
+						sg.set_shader_parameter("body_min", lim[0])
+						sg.set_shader_parameter("body_max", lim[1])
 						_sealed_glass[key] = sg
 					body.set_surface_override_material(i, _sealed_glass[key])
 	# (WorldState's VehicleAccess door/seat profile: NEVER STOP has no
