@@ -18,10 +18,10 @@ and the order of the two survival stages from its seed. The city's own time
 and weather are put back afterwards.
 
 ### Race course
-Start grid (24 slots, 4 abreast), then six obstacles drawn from nine, with a
+Start grid (24 slots, 4 abreast), then six obstacles drawn from ten, with a
 short run deck (a checkpoint, sometimes with boost chevrons) before each one,
 gentle bends (±26°) between, and the finish arch. The jump is never first or
-last. Hammers, turntables and the bridges are never first either: the first
+last. Hammers, turntables, the bridges and Strike Zone are never first either: the first
 obstacle has to take all 24 cars at once.
 
 | Obstacle | What it does |
@@ -35,6 +35,7 @@ obstacle has to take all 24 cars at once.
 | Shifty Bridges | Two planks shuttling side to side across a gap |
 | Blink Floor | Tiles that vanish and come back in a rolling pattern (warned before they go) |
 | Leap of Faith | A run-up that sets everyone to the same take-off speed, a kicker and an 18 m gap |
+| Strike Zone | Four lanes, one giant ball rolling back down each (spread evenly, so one lane is always clear); a hit bowls you back and sideways |
 
 A fall puts you back at your last checkpoint (the run deck before the
 obstacle). Bots that make no progress for 7 s are put back too.
@@ -51,6 +52,32 @@ obstacle). Bots that make no progress for 7 s are put back too.
   speeding up. Sudden death brings the drops forward.
 
 Nothing on a survival stage moves or wears before GO.
+
+### How bots run the course (2026-12-12 pass)
+Each obstacle's `advise()` gives a bot a line and a speed cap. The rules
+that made round 1 finish properly (all 16 places by crossing the line, not
+the time limit):
+- **Wait short, then commit.** Timed obstacles (Door Dash, Hammer Time, The
+  Sweeper) stop a bot short of the danger with room to steer, and never stop
+  it inside the danger: a car that can't stop in time commits at speed.
+- **Judge at the crossing speed**, speeding up from the speed the bot has
+  (`HammerSeg.arrival`), never at a waiting car's crawl (that deadlocked).
+- **Line up early.** Door Dash rows precompute their good lines (gaps open
+  and shut about fixed centres); a stopped car can't move sideways.
+- **Impatience.** No bot waits more than ~2.5–4 s for a perfect gap.
+- The previous deck asks the next obstacle with the real distance left, so
+  timing starts before the bot arrives.
+- Waiting on purpose counts at 0.3× toward the 7 s stall reset, and the
+  stall check measures progress from the last respawn (`Racer.stall_s`), not
+  from the furthest point ever reached (bots were reset again and again).
+
+Hammer heads only hit a car when they are low enough to meet it (at the ends
+of the swing they pass overhead; they used to knock cars off from 4–8 m up).
+
+Evaluate with `tools/tourney_race_eval.sh <label> ["seeds"]`: falls and stall
+resets per obstacle and qualifying times for round 1. `TOURNEY_DEBUG=<kind>`
+prints every bot on that obstacle once a second. Bots use randomness, so the
+same seed doesn't replay exactly: compare several seeds.
 
 ## Flow
 `Tournament.Phase`: LOBBY (matchmaking: the field joins, your card; READY

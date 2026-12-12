@@ -80,7 +80,7 @@ void fragment() {
 	ROUGHNESS = 0.5;
 	SPECULAR = 0.45;
 	// After dark the stage is floodlit: the deck carries a little of its own colour.
-	EMISSION = edge.rgb * em * 1.6 + flash_col.rgb * flash * 0.8 + c * glow * 0.16;
+	EMISSION = edge.rgb * em * 1.6 + flash_col.rgb * flash * 0.8 + c * glow * 0.26;
 }
 """
 
@@ -108,7 +108,7 @@ static func deck_mat(a: Color, b: Color, e: Color, half: Vector2, pattern := 0, 
 
 
 static func gloss(c: Color, rough := 0.35, metal := 0.0) -> StandardMaterial3D:
-	var key := "g%s_%.2f_%.2f" % [c.to_html(), rough, metal]
+	var key := "g%s_%.2f_%.2f_%.2f" % [c.to_html(), rough, metal, glow_amount]
 	if _mats.has(key):
 		return _mats[key]
 	var m := StandardMaterial3D.new()
@@ -118,7 +118,18 @@ static func gloss(c: Color, rough := 0.35, metal := 0.0) -> StandardMaterial3D:
 	# Bounce from the lit course below (VD-15: the arches' undersides were
 	# pitch black at night – only the sky's ambient reached them).
 	m.emission_enabled = true
-	m.emission = c * 0.05
+	# After dark the floodlights carry the obstacles too (they read as
+	# dark lumps against the night sky otherwise).
+	m.emission = c * (0.05 + 0.13 * glow_amount)
+	# Game-show plastic: a soft rim of sky light on every edge and a thin
+	# clear coat, so blocks and posts read as shaped, glossy props rather
+	# than flat boxes (cheap: no textures, no extra passes).
+	m.rim_enabled = true
+	m.rim = 0.45
+	m.rim_tint = 0.35
+	m.clearcoat_enabled = true
+	m.clearcoat = 0.55
+	m.clearcoat_roughness = 0.2
 	_mats[key] = m
 	return m
 

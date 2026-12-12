@@ -9,7 +9,7 @@ extends Node3D
 ## Course-local frame: each segment starts at seg.xf and runs along its -Z for
 ## seg.length; x is across (+ right), deck tops at y = 0.
 
-const POOL := ["spin", "hammer", "sweep", "gates", "crumble", "tilt", "bridge", "blink", "jump"]
+const POOL := ["spin", "hammer", "sweep", "gates", "crumble", "tilt", "bridge", "blink", "jump", "strike"]
 const N_OBSTACLES := 6
 const FALL_Y := -24.0            # below the deck: fallen (respawn at the last checkpoint)
 const NAMES := ["Cloud Nine Dash", "Skyline Scramble", "Sunset Sprint", "Thunderhead Run", "Stratosphere Dash",
@@ -47,9 +47,9 @@ func build(seed: int) -> TourneyRace:
 		picks[ji] = tmp2
 	# Nor is a narrow one (hammers, turntables): the first obstacle has to
 	# take 24 cars at once.
-	if picks[0] in ["hammer", "spin", "bridge"]:
+	if picks[0] in ["hammer", "spin", "bridge", "strike"]:
 		for k2 in range(1, picks.size()):
-			if not (picks[k2] in ["hammer", "spin", "bridge", "jump"]):
+			if not (picks[k2] in ["hammer", "spin", "bridge", "jump", "strike"]):
 				var tmp3 = picks[0]
 				picks[0] = picks[k2]
 				picks[k2] = tmp3
@@ -80,6 +80,7 @@ func _make(kind: String) -> Seg:
 		"tilt": return TiltSeg.new()
 		"bridge": return BridgeSeg.new()
 		"blink": return BlinkSeg.new()
+		"strike": return StrikeSeg.new()
 	return JumpSeg.new()
 
 
@@ -214,7 +215,9 @@ func advise(p: Vector3, i: int, who: Dictionary) -> Dictionary:
 	var tgt: Vector3
 	if z < -sg.length and i + 1 < segs.size():
 		var nx: Seg = segs[i + 1]
-		var na: Dictionary = nx.advise(Vector3(x, 0.0, 1.0), who)
+		# Asked from where we really are (z > 0 = still short of it), so
+		# timed obstacles can judge when we'll get there.
+		var na: Dictionary = nx.advise(Vector3(x, 0.0, maxf(lp.z + sg.length, 0.5)), who)
 		var x2: float = na.get("x", float(who.get("lane", 0.0)))
 		tgt = to_world(i + 1, Vector3(lerpf(x, x2, 0.6), 0.0, -(-sg.length - z)))
 		a["cap"] = minf(float(a.get("cap", 99.0)), float(na.get("entry_cap", 99.0)))
@@ -522,9 +525,19 @@ class SpinSeg:
 		for d in discs:
 			var dz := absf(az - float(d[2]))
 			best = minf(best, dz)
-		var hw := sqrt(maxf(R * R - best * best, 0.0)) - lerpf(3.2, 2.2, focus)
+		var hw := sqrt(maxf(R * R - best * best, 0.0)) - lerpf(4.2, 3.0, focus)
 		x = clampf(x, -maxf(hw, 0.0), maxf(hw, 0.0))
-		return {"x": x, "cap": lerpf(16.0, 13.0, focus), "look": look, "entry_cap": lerpf(17.0, 13.0, focus)}
+		# The disc turns under the car: correct for it (aim upstream of
+		# its sweep at the aim point) so the drift doesn't carry us to the rim.
+		var dk := 0
+		for k in discs.size():
+			if absf(az - float(discs[k][2])) < absf(az - float(discs[dk][2])):
+				dk = k
+		var om := float(discs[dk][1])
+		var rz := az - float(discs[dk][2])
+		x -= om * rz * lerpf(0.25, 0.45, focus)
+		x = clampf(x, -maxf(hw, 0.0), maxf(hw, 0.0))
+		return {"x": x, "cap": lerpf(13.5, 12.0, focus), "look": look, "entry_cap": lerpf(14.0, 12.0, focus)}
 
 
 ## Pendulum hammers swinging across an open deck.
@@ -562,6 +575,17 @@ class HammerSeg:
 			ph += r.randf_range(1.6, 2.6)
 			hammers.append([b, z, deg_to_rad(r.randf_range(58.0, 66.0)), r.randf_range(2.6, 3.4), ph])
 
+	## Time to cover d metres from v0, speeding up (~6 m/s²) to vmax: a bot
+	## pulling away from a stop is much slower to get under a hammer than
+	## the cruising speed says.
+	static func arrival(d: float, v0: float, vmax: float) -> float:
+		var a := 6.0
+		v0 = minf(v0, vmax)
+		var d_acc := (vmax * vmax - v0 * v0) / (2.0 * a)
+		if d <= d_acc:
+			return (sqrt(v0 * v0 + 2.0 * a * d) - v0) / a
+		return (vmax - v0) / a + (d - d_acc) / vmax
+
 	func angle(h: Array, tt: float) -> float:
 		return float(h[2]) * sin(TAU * tt / float(h[3]) + float(h[4]))
 
@@ -583,7 +607,10 @@ class HammerSeg:
 				var a := angle(h, tt)
 				var hx := sin(a) * ARM
 				var hy := PIVOT_Y - cos(a) * ARM
-				if absf(lp.x - hx) < 2.9 and lp.y < hy + 1.6:
+				# Only a head low enough to meet the car (bottom under its
+				# roof): at the ends of the swing it passes well overhead.
+				# (Checked sideways only, heads 4–8 m up knocked cars off.)
+				if absf(lp.x - hx) < 2.9 and hy - 1.4 < lp.y + 1.7:
 					var w := float(h[2]) * cos(TAU * tt / float(h[3]) + float(h[4])) * TAU / float(h[3])
 					var vx := w * ARM * cos(a)
 					var push := signf(vx if absf(vx) > 0.5 else lp.x - hx) * clampf(absf(vx) * 1.0 + 5.0, 7.0, 15.0)
@@ -601,25 +628,39 @@ class HammerSeg:
 		# Under the middle of the swing the head goes by fastest: cross there.
 		var x := float(who.get("lane", 0.0)) * lerpf(4.0, 1.2, focus)
 		var cap := 99.0
-		var sp := maxf(float(who.get("speed", 8.0)), 6.0)
+		# Judged at the speed we'd cross at (speeding up from the speed we
+		# have), over the head's whole reach: front bumper meets its back
+		# face 4.6 m out, rear bumper clears its front face 4.6 m past.
+		var sp := 13.0
+		var v0 := float(who.get("speed", 0.0))
 		for h in hammers:
 			var dz := lp.z - float(h[1])
-			if dz < -2.6 or dz > 24.0:
+			if dz < -4.6 or dz > 26.0:
 				continue
-			# Is the head anywhere near our line while we're under it?
-			var t_in := maxf(dz - 2.6, 0.0) / sp
-			var t_out := (dz + 2.6 + 2.4) / sp
+			var t_in := arrival(maxf(dz - 4.6, 0.0), v0, sp)
+			var t_out := arrival(dz + 4.6, v0, sp)
 			var risky := false
-			var margin := 3.4 + (1.0 - nerve) * 1.2
+			var margin := 3.0 + (1.0 - nerve) * 1.0
 			var tk := t_in
 			while tk <= t_out:
-				if absf(head_x(h, c.t + tk) - x) < margin:
+				var a := angle(h, c.t + tk)
+				if absf(sin(a) * ARM - x) < margin and PIVOT_Y - cos(a) * ARM - 1.4 < 2.2:
 					risky = true
 					break
-				tk += 0.08
-			if risky and dz > 3.5 and randf() < focus * 0.85 + 0.15:
-				# Too late to stop under it; otherwise wait for the next gap.
-				cap = 1.5
+				tk += 0.06
+			# Too late to stop short of the head: commit (and keep the speed).
+			var stop_d := v0 * v0 / 14.0 + 1.0
+			var committed := dz - 4.6 < stop_d
+			var waited := float(who.get("waited", 0.0))
+			if committed or not risky or waited > 4.0:
+				if not risky or committed:
+					who["waited"] = 0.0 if dz < 0.0 or not risky else waited
+				cap = sp + 2.0
+			elif randf() < focus * 0.85 + 0.15:
+				who["waited"] = waited + 0.15
+				cap = 0.0 if dz < 11.0 else 6.0
+			else:
+				cap = sp + 2.0
 			break
 		return {"x": x, "cap": cap, "look": 10.0, "entry_cap": 99.0}
 
@@ -710,27 +751,57 @@ class SweepSeg:
 				out.append(-(omega * tt + PI * 0.5 * k) + s)
 		return out
 
+	## Would a car crossing on line x, from local z0 at speed v, starting in
+	## `delay` s, meet the bar? (Simulated in 0.1 s steps across the deck.)
+	func crossing_clear(x: float, z0: float, v: float, delay: float, max_t := 99.0) -> bool:
+		var z := z0
+		var tt := delay
+		while z > -2.0 * R and tt - delay < max_t:
+			var rel := Vector2(x, z + R)
+			var rr := rel.length()
+			if rr > 2.4 and rr < R:
+				var a_car := atan2(rel.y, rel.x)
+				for a in bar_angles(c.t + tt):
+					if absf(wrapf(a_car - a, -PI, PI)) * rr < 2.6:
+						return false
+			z -= v * 0.1
+			tt += 0.1
+		return true
+
+	## Bots time the entry: the bar's ends cover every angle every 2–3 s, so
+	## a whole clear crossing almost never comes. They hold short only if
+	## the bar would sweep them in their first 1.2 s on the deck (so they
+	## go in right behind it), never for more than 2.5 s, then go flat out
+	## and never slow down on the deck (braking under the bar was the
+	## worst thing to do: 33 falls a race).
 	func advise(lp: Vector3, who: Dictionary) -> Dictionary:
 		var side := 1.0 if float(who.get("lane", 0.0)) >= 0.0 else -1.0
-		var x := side * 9.0
-		var cap := 99.0
+		var x := side * 8.5
+		var focus := float(who.get("focus", 0.5))
+		var v := 17.0
+		if lp.z > -1.0:
+			var dist := maxf(lp.z, 0.0) + 1.0
+			var eta := dist / maxf(float(who.get("speed", 8.0)), 6.0)
+			var z0 := minf(lp.z, 0.0)
+			var clear := crossing_clear(x, z0, v, eta, 1.2)
+			if not clear and randf() < focus and crossing_clear(-x, z0, v, eta, 1.2):
+				x = -x
+				clear = true
+			var waited := float(who.get("waited", 0.0))
+			var going := int(who.get("sweep_go", -1)) == index
+			if not going and not clear and waited < 2.5 and lp.z < 14.0 and randf() < focus + 0.15:
+				who["waited"] = waited + 0.15
+				return {"x": x, "cap": 0.0, "look": 10.0, "entry_cap": 0.0}
+			# Decided: go, and stay decided until we're across.
+			who["waited"] = 0.0
+			who["sweep_go"] = index
+			return {"x": x, "cap": 99.0, "look": 10.0, "entry_cap": 99.0}
+		# On the deck: keep the line, keep the speed (the decision is spent;
+		# after a fall the next approach decides afresh).
+		who.erase("sweep_go")
 		var rel := lp - Vector3(0.0, 0.0, -R)
-		if lp.z < -2.0 and lp.z > -2.0 * R + 2.0:
-			# Is a bar about to sweep through where we are?
-			var rr := Vector2(rel.x, rel.z).length()
-			var a_car := atan2(rel.z, rel.x)
-			for a in bar_angles(c.t + 0.5):
-				var da := wrapf(a_car - a, -PI, PI)
-				if absf(da) * rr < 3.0 and randf() < float(who.get("focus", 0.5)):
-					cap = 3.0 if float(who.get("nerve", 0.5)) < 0.7 else 99.0
-		elif lp.z >= -2.0:
-			# At the edge: wait for the bar to pass our side.
-			for a in bar_angles(c.t + 1.0):
-				var bx := cos(a)
-				var bz := sin(a)
-				if bz > 0.55 and signf(bx) == side and randf() < float(who.get("focus", 0.5)):
-					cap = 2.5
-		return {"x": x, "cap": cap, "look": 10.0}
+		var cross_x := lerpf(x, x * 0.7, clampf(1.0 - absf(rel.z) / R, 0.0, 1.0))
+		return {"x": cross_x, "cap": 99.0, "look": 10.0}
 
 
 ## Rows of sliding barriers; find the gap.
@@ -760,7 +831,24 @@ class GateSeg:
 				TourneyKit.box(b, Vector3(4.6, 2.6, 1.4), Transform3D(), TourneyKit.gloss(col, 0.25), b)
 				TourneyKit.box(b, Vector3(4.7, 0.3, 1.5), Transform3D(Basis(), Vector3(0.0, 1.2, 0.0)), TourneyKit.glow(TourneyKit.CREAM, 1.2), null, false)
 				blocks.append([b, bx, 2.8, per, ph + (PI if j == 1 else 0.0)])
-			rows.append([z, blocks])
+			rows.append([z, blocks, []])
+		# Where to wait: the lines across each row that are clear most often
+		# (the gaps open and shut about fixed centres).
+		for row in rows:
+			var per: float = row[1][0][3]
+			var fr := {}
+			for xi in range(-18, 19):
+				var x := xi * 0.5
+				var n := 0
+				for k in 40:
+					for sgm in spans_at(row, per * k / 40.0):
+						if x > sgm[0] and x < sgm[1]:
+							n += 1
+				fr[x] = n / 40.0
+			for x in fr:
+				var f: float = fr[x]
+				if f >= 0.25 and f >= float(fr.get(x - 0.5, 0.0)) and f >= float(fr.get(x + 0.5, 0.0)):
+					(row[2] as Array).append(x)
 
 	func block_x(bl: Array, tt: float) -> float:
 		return float(bl[1]) + float(bl[2]) * sin(TAU * tt / float(bl[3]) + float(bl[4]))
@@ -770,41 +858,75 @@ class GateSeg:
 			for bl in row[1]:
 				(bl[0] as AnimatableBody3D).position.x = block_x(bl, tt)
 
+	## Free spans across the deck for row `row` at time tt (car-sized margins).
+	func spans_at(row: Array, tt: float) -> Array:
+		var spans: Array = [[-width * 0.5 + 1.6, width * 0.5 - 1.6]]
+		for bl in row[1]:
+			var bx := block_x(bl, tt)
+			var lo := bx - 2.3 - 1.15
+			var hi := bx + 2.3 + 1.15
+			var nxt: Array = []
+			for sgm in spans:
+				if hi <= sgm[0] or lo >= sgm[1]:
+					nxt.append(sgm)
+				else:
+					if lo > sgm[0]:
+						nxt.append([sgm[0], lo])
+					if hi < sgm[1]:
+						nxt.append([hi, sgm[1]])
+			spans = nxt
+		return spans
+
+	## Bots line up early on one of the row's good lines (gaps open and shut
+	## about fixed centres) and drive through when it will be open as they
+	## get there; otherwise they stop short (6 m, room to steer) and wait,
+	## for 4 s at most. Driving into a block pinned them (146 stall resets
+	## in one race); a stopped car can't move sideways to a gap.
 	func advise(lp: Vector3, who: Dictionary) -> Dictionary:
-		var sp := maxf(float(who.get("speed", 8.0)), 6.0)
-		var x := lp.x
+		var focus := float(who.get("focus", 0.5))
+		var lane := float(who.get("lane", 0.0)) * 6.0
 		for row in rows:
 			var dz := lp.z - float(row[0])
-			if dz < -1.0:
+			if dz < -1.6:
 				continue
-			var ta := dz / sp
-			# Free intervals across the deck at arrival.
-			var spans: Array = [[-width * 0.5 + 1.0, width * 0.5 - 1.0]]
-			for bl in row[1]:
-				var bx := block_x(bl, c.t + ta)
-				var lo := bx - 2.3 - 1.5
-				var hi := bx + 2.3 + 1.5
-				var nxt: Array = []
-				for sgm in spans:
-					if hi <= sgm[0] or lo >= sgm[1]:
-						nxt.append(sgm)
-					else:
-						if lo > sgm[0]:
-							nxt.append([sgm[0], lo])
-						if hi < sgm[1]:
-							nxt.append([hi, sgm[1]])
-				spans = nxt
-			var best := INF
-			for sgm in spans:
-				if sgm[1] - sgm[0] < 1.0:
-					continue
-				var mid := (float(sgm[0]) + float(sgm[1])) * 0.5
-				if absf(mid - lp.x) < absf(best - lp.x):
-					best = mid
-			if best < INF and randf() < float(who.get("focus", 0.5)) + 0.2:
-				x = best
-			break
-		return {"x": x, "cap": 20.0, "look": 7.0}
+			var x := lp.x
+			var good: Array = row[2]
+			if not good.is_empty() and randf() < focus + 0.3:
+				# Nearest good line to where we are (leaning to our lane).
+				var best := INF
+				for g in good:
+					var cost := absf(float(g) - lp.x) + absf(float(g) - lane) * 0.25
+					if cost < best:
+						best = cost
+						x = float(g)
+			var go_v := 11.0
+			var ta := maxf(dz - 1.0, 0.0) / go_v
+			var through := true
+			for k in 3:
+				var ok := false
+				for sgm in spans_at(row, c.t + ta + k * 0.18):
+					if lp.x > sgm[0] and lp.x < sgm[1]:
+						ok = true
+				if not ok:
+					through = false
+					break
+			var waited := float(who.get("waited", 0.0))
+			var committed := is_equal_approx(float(who.get("gate_go", INF)), float(row[0]))
+			if dz < 1.0 or committed or (through and absf(lp.x - x) < 1.2):
+				# Going for this row: stays decided until we're through it.
+				who["waited"] = 0.0
+				who["gate_go"] = float(row[0])
+				return {"x": x if not committed else lp.x, "cap": go_v + 3.0, "look": 7.0}
+			if dz > 9.0:
+				return {"x": x, "cap": 9.0, "look": 7.0}
+			if waited > 4.0:
+				# Had enough: go for it (and stick to it).
+				who["waited"] = 0.0
+				who["gate_go"] = float(row[0])
+				return {"x": x, "cap": go_v, "look": 7.0}
+			who["waited"] = waited + 0.15
+			return {"x": x, "cap": 2.5 if dz > 6.0 else 0.0, "look": 7.0}
+		return {"x": lp.x * 0.5, "cap": 20.0, "look": 9.0}
 
 
 ## A bridge of tiles that drop a moment after a car touches them (and come back).
@@ -1088,6 +1210,150 @@ class BlinkSeg:
 		if best_s < 0.0 and lp.z > -2.0:
 			cap = 2.0   # nothing safe ahead yet: wait on the entry
 		return {"x": -width * 0.5 + TW * (best + 0.5), "cap": cap, "look": 6.0}
+
+
+## Strike Zone: four lanes, giant balls rolling back down them at the
+## drivers. Weave between the lanes and time the gaps; a hit bowls you
+## back and sideways. Every ball is a pure function of the round clock.
+class StrikeSeg:
+	extends Seg
+	var balls: Array = []     # [body, lane x, speed, phase, spin node]
+	var _hit := {}
+	const BR := 2.2           # ball radius
+	const LANES := [-7.5, -2.5, 2.5, 7.5]
+	const IN := -4.0          # where a ball sinks into the gutter (near end)
+	var far := -66.0          # where it drops back in (far end)
+
+	func build(r: RandomNumberGenerator) -> void:
+		kind = "strike"
+		label = "Strike Zone"
+		length = 72.0
+		width = 20.0
+		far = -length + 5.0
+		deck(Vector2(width, length), -length * 0.5, TourneyKit.GRAPE, TourneyKit.CREAM, TourneyKit.LEMON, 1, 5.0)
+		keel(Vector2(width, length), -length * 0.5)
+		rails(-0.5, -length + 0.5, width * 0.5)
+		sign_board("STRIKE ZONE", TourneyKit.BERRY)
+		# Lane lines (paint) and a gutter glow at each end.
+		for k in range(1, LANES.size()):
+			var lx := (float(LANES[k - 1]) + float(LANES[k])) * 0.5
+			TourneyKit.box(root, Vector3(0.18, 0.04, length - 6.0), Transform3D(Basis(), Vector3(lx, 0.03, -length * 0.5)), TourneyKit.glow(TourneyKit.CREAM, 0.9), null, false)
+		for gz in [IN + 1.0, far - 1.6]:
+			TourneyKit.box(root, Vector3(width - 1.2, 0.05, 0.7), Transform3D(Basis(), Vector3(0.0, 0.03, gz)), TourneyKit.glow(TourneyKit.PINK, 2.2), null, false)
+		# Giant pins standing either side of the exit (looks only).
+		for s in [-1.0, 1.0]:
+			for k in 3:
+				var px: float = s * (width * 0.5 + 2.4 + k * 2.2)
+				var pz := -length + 4.0 + k * 1.8
+				TourneyKit.cyl(root, 0.55, 0.85, 3.6, Transform3D(Basis(), Vector3(px, 1.8, pz)), TourneyKit.gloss(TourneyKit.CREAM, 0.2), 14)
+				TourneyKit.cyl(root, 0.62, 0.62, 0.35, Transform3D(Basis(), Vector3(px, 2.6, pz)), TourneyKit.gloss(TourneyKit.BERRY, 0.25), 14)
+				TourneyKit.sphere(root, 0.62, Transform3D(Basis(), Vector3(px, 3.9, pz)), TourneyKit.gloss(TourneyKit.CREAM, 0.2))
+		# One ball a lane, spread evenly down the deck (shuffled order), so
+		# there's always a lane with its ball well out of the way. (Two a
+		# lane met a car every ~1.4 s: nobody got through.)
+		var cols := [TourneyKit.BERRY, TourneyKit.GRAPE, TourneyKit.CYAN, TourneyKit.TANGERINE]
+		var order := [0, 1, 2, 3]
+		for i in order.size():
+			var j := r.randi_range(i, order.size() - 1)
+			var tmp = order[i]
+			order[i] = order[j]
+			order[j] = tmp
+		var v := r.randf_range(7.0, 8.5)
+		for li in LANES.size():
+			var b := TourneyKit.mover(root, TourneyKit.OBST_LAYER, "Ball%d" % li)
+			var spin := Node3D.new()
+			b.add_child(spin)
+			TourneyKit.sphere(spin, BR, Transform3D(), TourneyKit.gloss(cols[li], 0.12, 0.2))
+			TourneyKit.ring(spin, BR * 1.01, 0.16, Transform3D(Basis(Vector3.FORWARD, PI * 0.5), Vector3.ZERO), TourneyKit.glow(TourneyKit.LEMON, 1.8))
+			var cs := CollisionShape3D.new()
+			var sh := SphereShape3D.new()
+			sh.radius = BR
+			cs.shape = sh
+			b.add_child(cs)
+			var ph := (IN - far) * (float(order[li]) + 0.5) / 4.0
+			balls.append([b, float(LANES[li]), v, ph, spin])
+
+	## Ball position along its lane (local z) and height at time tt.
+	func ball_at(bl: Array, tt: float) -> Vector2:
+		var run := IN - far
+		var d := fposmod(tt * float(bl[2]) + float(bl[3]), run)
+		var z := far + d
+		var y := BR
+		# Drops back in at the far end over the first 6 m (a bounce in).
+		if d < 6.0:
+			var k := d / 6.0
+			y += 7.0 * (1.0 - k) * (1.0 - k)
+		# Sinks into the gutter over the last 2.5 m.
+		if d > run - 2.5:
+			y -= (d - (run - 2.5)) / 2.5 * (BR * 2.2)
+		return Vector2(z, y)
+
+	func tick(tt: float, _dt: float) -> void:
+		for bl in balls:
+			var zy := ball_at(bl, tt)
+			(bl[0] as AnimatableBody3D).position = Vector3(float(bl[1]), zy.y, zy.x)
+			(bl[4] as Node3D).rotation.x = (tt * float(bl[2]) + float(bl[3])) / BR
+		# A solid bowl-over: kinematic contact alone only nudges a heavy car.
+		for car in c.cars_on(self, -width * 0.5 - 2.0, width * 0.5 + 2.0, 0.0, -length, 4.0):
+			var id: int = car.get_instance_id()
+			if _hit.get(id, -1.0) > tt:
+				continue
+			var lp := c.seg_local(index, car.global_position)
+			for bl in balls:
+				var zy := ball_at(bl, tt)
+				if zy.y > BR + 2.5 or zy.y < 0.2:
+					continue
+				var dx := lp.x - float(bl[1])
+				var dz := lp.z - zy.x
+				if absf(dx) < BR + 1.0 and absf(dz) < BR + 2.0:
+					var bx := c.seg_basis(index)
+					var side := signf(dx) if absf(dx) > 0.3 else (1.0 if randf() < 0.5 else -1.0)
+					car.linear_velocity = car.linear_velocity * 0.3 + bx.z * (float(bl[2]) + 3.0) + bx.x * side * 5.0 + Vector3.UP * 3.2
+					car.angular_velocity += bx.y * side * 2.5
+					_hit[id] = tt + 0.9
+					car.set_meta("smacked", tt)
+					break
+
+	## Seconds until a car driving up lane x at speed v from local z meets a
+	## ball in that lane (INF if it gets through first).
+	func meet(x: float, z: float, v: float, tt0: float) -> float:
+		var tk := 0.0
+		var zc := z
+		while zc > far and tk < 6.0:
+			for bl in balls:
+				if absf(float(bl[1]) - x) > BR + 1.1:
+					continue
+				var zy := ball_at(bl, tt0 + tk)
+				if zy.y < BR + 2.5 and zy.y > 0.2 and absf(zy.x - zc) < BR + 2.4:
+					return tk
+			tk += 0.12
+			zc -= v * 0.12
+		return INF
+
+	func advise(lp: Vector3, who: Dictionary) -> Dictionary:
+		var focus := float(who.get("focus", 0.5))
+		var v := 13.0
+		var z0 := minf(lp.z, -0.5)
+		# The lane we're in versus its neighbours: take whichever meets a
+		# ball latest (sharper drivers look across more lanes).
+		var cur := 0
+		for k in LANES.size():
+			if absf(float(LANES[k]) - lp.x) < absf(float(LANES[cur]) - lp.x):
+				cur = k
+		var best := cur
+		var best_t := meet(float(LANES[cur]), z0, v, c.t)
+		var reach := 1 if focus < 0.6 else 2
+		for k in range(maxi(cur - reach, 0), mini(cur + reach + 1, LANES.size())):
+			if k == cur:
+				continue
+			var tk := meet(float(LANES[k]), z0, v, c.t + 0.4 * absf(k - cur))
+			if tk > best_t + 0.6 and randf() < focus + 0.2:
+				best_t = tk
+				best = k
+		# Nowhere clear: commit to the best lane at speed (slowing down in
+		# front of a ball rolling at you only lets it hit harder).
+		return {"x": float(LANES[best]), "cap": 15.0, "look": 6.0}
+
 
 
 ## A speed-regulated run-up, a kicker and a long landing.

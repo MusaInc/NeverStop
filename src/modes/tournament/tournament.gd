@@ -83,6 +83,7 @@ class Racer:
 	var seg := 0
 	var s := 0.0
 	var best_s := 0.0
+	var stall_s := -INF       # progress mark for the stall check (reset on respawn)
 	var cp := 0
 	var finish_t := -1.0
 	var falls := 0
@@ -427,11 +428,14 @@ func _run(dt: float, space: PhysicsDirectSpaceState3D) -> void:
 				rc.ctl.drive(dt, space, self)
 			if rc == me and not auto:
 				_player_recover()
-	if not is_race() and OS.get_environment("TOURNEY_DEBUG") != "":
+	if OS.get_environment("TOURNEY_DEBUG") != "":
 		_dbg_t -= dt
 		if _dbg_t <= 0.0:
 			_dbg_t = 1.0
-			_survival_debug()
+			if is_race():
+				_race_debug(OS.get_environment("TOURNEY_DEBUG"))
+			else:
+				_survival_debug()
 	_park_finished(dt)
 	_check_end()
 
@@ -464,19 +468,25 @@ func _race_tick(rc: Racer, dt: float) -> void:
 		var k: int = venue.checkpoint_of(rc.seg)
 		if k > rc.cp:
 			rc.cp = k
-	if rc.s > rc.best_s + 0.5:
-		rc.best_s = rc.s
+	rc.best_s = maxf(rc.best_s, rc.s)
+	if rc.s > rc.stall_s + 0.5:
+		rc.stall_s = rc.s
 		rc.stall_t = 0.0
+	elif rc.ctl is BotCtl and (rc.ctl as BotCtl)._cap < 1.0:
+		# Waiting for a gap on purpose isn't being stuck (slowly, in case
+		# the gap never comes).
+		rc.stall_t += dt * 0.3
 	else:
 		rc.stall_t += dt
 	if venue.fallen(p, rc.seg):
 		rc.falls += 1
-		_log({"type": "fall", "id": rc.info["id"], "seg": rc.seg})
+		_log({"type": "fall", "id": rc.info["id"], "seg": rc.seg, "smack": snappedf(float(venue.t) - float(c.get_meta("smacked", -99.0)), 0.1)})
 		if rc == me:
 			_say("BACK TO THE CHECKPOINT", UiStyle.AMBER)
 		respawn(rc)
 		return
 	if rc.ctl is BotCtl and rc.stall_t > 7.0:
+		_log({"type": "stall", "id": rc.info["id"], "seg": rc.seg})
 		respawn(rc)
 		return
 	if venue.finished(p, rc.seg):
@@ -484,6 +494,22 @@ func _race_tick(rc: Racer, dt: float) -> void:
 
 
 var _dbg_t := 0.0
+## TOURNEY_DEBUG=<segment kind>: each bot on that obstacle, once a second.
+func _race_debug(kind: String) -> void:
+	var rows: Array = []
+	for rc: Racer in live():
+		var sg = venue.segs[rc.seg]
+		if sg.kind != kind:
+			continue
+		var lp: Vector3 = venue.seg_local(rc.seg, rc.car.global_position)
+		var cap := -1.0
+		if rc.ctl is BotCtl:
+			cap = (rc.ctl as BotCtl)._cap
+		rows.append("#%d x%.1f z%.1f v%.1f cap%.0f st%.1f" % [rc.info["id"], lp.x, lp.z, rc.car.speed, cap, rc.stall_t])
+	if rows.size() > 0:
+		print("RACE t=%.0f %s: %s" % [clock, kind, " | ".join(rows)])
+
+
 func _survival_debug() -> void:
 	var sv := venue as TourneySurvival
 	var per := {}
@@ -523,6 +549,13 @@ func respawn(rc: Racer) -> void:
 	var xf: Transform3D = venue.respawn_at(rc.cp, _respawn_slot)
 	rc.car.place(xf, -xf.basis.z * 6.0)
 	rc.stall_t = 0.0
+	# Progress is measured again from here: kept at the spot of the fall,
+	# a bot had 7 s to get back past it or it was reset again (and again).
+	rc.stall_s = -INF
+	if rc.ctl is BotCtl:
+		# Decisions about the obstacle ahead are made afresh.
+		for k in ["gate_go", "sweep_go", "waited"]:
+			(rc.ctl as BotCtl).who.erase(k)
 	if rc == me:
 		cam.set_target(rc.car, true)
 
@@ -789,6 +822,7 @@ func _place_field() -> void:
 		rc.seg = 0
 		rc.s = 0.0
 		rc.best_s = 0.0
+		rc.stall_s = -INF
 		rc.cp = 0
 		rc.stall_t = 0.0
 		rc.out_t = 0.0

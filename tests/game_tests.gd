@@ -1204,6 +1204,32 @@ func test_9g_sky_tournament() -> void:
 		"same seed, same course (%s)" % str(a.segs.map(func(sg): return sg.kind)))
 	a.free()
 	b.free()
+	# Strike Zone: one ball a lane, spread down the deck, so there's always
+	# a lane whose ball is well out of the way (and the same balls per seed).
+	var sz: TourneyRace.StrikeSeg = null
+	var sz_course: TourneyRace = null
+	for sd in range(1, 80):
+		var cr := TourneyRace.new().build(sd)
+		for sg in cr.segs:
+			if sg.kind == "strike":
+				sz = sg
+		if sz:
+			sz_course = cr
+			break
+		cr.free()
+	check(sz != null, "some seed draws Strike Zone")
+	if sz:
+		var worst := INF
+		for k in 60:
+			var tt := k * 0.37
+			var zs: Array = sz.balls.map(func(bl): return sz.ball_at(bl, tt).x)
+			zs.sort()
+			var gap := 0.0
+			for i in range(1, zs.size()):
+				gap = maxf(gap, float(zs[i]) - float(zs[i - 1]))
+			worst = minf(worst, gap)
+		check(sz.balls.size() == 4 and worst > 10.0, "Strike Zone balls stay spread out (smallest widest gap %.1f m)" % worst)
+		sz_course.free()
 	var race := t.venue as TourneyRace
 	check(race != null, "round 1 is the race")
 	var space: PhysicsDirectSpaceState3D = game.get_world_3d().direct_space_state
