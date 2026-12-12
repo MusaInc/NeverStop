@@ -32,7 +32,9 @@ var _toast_t := 0.0
 var _back_to_about := "title"
 var _mode_sel := "chase"         # title: the mode PLAY starts
 var _mode_cards: Array = []
-var _play_sub: Label
+var _play_btn: PlayButton
+var _car_switch_t := 0.0
+var _car_switch_pending := false
 var _mode_detail: ModeDetail
 var _daily_shown := false
 var _curtain: Wipe               # slanted wipe between menu and chase
@@ -134,6 +136,10 @@ func toast(t: String) -> void:
 
 
 func _process(dt: float) -> void:
+	if _car_switch_pending:
+		_car_switch_t -= dt
+		if _car_switch_t <= 0.0:
+			_apply_car_switch()
 	_toast_t -= dt
 	_toast.modulate.a = clampf(_toast_t * 2.0, 0.0, 1.0)
 	_toast.position.x = (get_viewport_rect().size.x - _toast.size.x) * 0.5
@@ -162,6 +168,7 @@ func _process(dt: float) -> void:
 
 
 func show_screen(name: String) -> void:
+	_apply_car_switch()
 	for k in screens:
 		(screens[k] as Control).visible = false
 	if _garage and name != "garage":
@@ -292,37 +299,45 @@ func _shade(c: Control, from_left := true, a := 0.75) -> void:
 # ---------------------------------------------------------------- title
 func _build_title() -> void:
 	# Over the live cinematic of the selected car (the camera frames it on the
-	# right):
-	#   top       rank plate (left) · cash + settings (right)
-	#   left      the NS logo (light sweep), mode selector, PLAY + what it starts
-	#   bottom    Garage · Upgrades · Maps · Career · How to play
-	#   right     the car's name plate, low in the corner (never over the car)
+	# right). 2026-12-12 overhaul: restraint over decoration.
+	#   top       rank (left) · cash + settings (right), one slim line
+	#   left      the NS mark (smaller), the three modes as preview cards,
+	#             what the chosen one asks and pays, PLAY
+	#   bottom    plain icon + label navigation (left) · car switcher (right)
 	var c: Control = screens["title"]
-	_shade(c, true, 0.9)
-	_shade_edge(c, true, 0.5)
-	_shade_edge(c, false, 0.75)
-	var m := _margin(c, 46, 22, 46, 20)
+	# A tall canvas (iPad, 4:3): everything a size up, so the column fills
+	# the height instead of floating in it.
+	var vp := get_viewport_rect().size
+	var big := clampf((vp.y / vp.x - 0.5) / (0.75 - 0.5), 0.0, 1.0)
+	ModeCard.W_SEL = lerpf(304.0, 380.0, big)
+	ModeCard.W_OFF = lerpf(128.0, 160.0, big)
+	ModeCard.H = lerpf(150.0, 196.0, big)
+	_shade(c, true, 0.82)
+	_shade_edge(c, true, 0.45)
+	_shade_edge(c, false, 0.7)
+	var m := _margin(c, 48, 22, 48, 18)
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 0)
 	col.mouse_filter = MOUSE_FILTER_IGNORE
 	m.add_child(col)
 	var blocks: Array[Control] = []
 
-	# --- top bar
+	# --- top line
 	var top := HBoxContainer.new()
-	top.add_theme_constant_override("separation", 14)
+	top.add_theme_constant_override("separation", 10)
+	top.mouse_filter = MOUSE_FILTER_IGNORE
 	col.add_child(top)
 	blocks.append(top)
-	top.add_child(_rank_plate())
+	var rank := TitleRank.new()
+	top.add_child(rank)
 	var tsp := Control.new()
 	tsp.size_flags_horizontal = SIZE_EXPAND_FILL
 	tsp.mouse_filter = MOUSE_FILTER_IGNORE
 	top.add_child(tsp)
-	top.add_child(_cash_plate())
-	var gear := GlyphButton.make(self, "settings", "", func(): _back_to = "title"; show_screen("settings"))
+	top.add_child(_cash_chip())
+	var gear := NavButton.make(self, "settings", "", func(): _back_to = "title"; show_screen("settings"))
 	gear.name = "Settings"
 	gear.tooltip_text = "Settings"
-	gear.custom_minimum_size = Vector2(56, 48)
 	gear.size_flags_vertical = SIZE_SHRINK_CENTER
 	top.add_child(gear)
 
@@ -331,22 +346,22 @@ func _build_title() -> void:
 	sp1.mouse_filter = MOUSE_FILTER_IGNORE
 	col.add_child(sp1)
 
-	# --- the logo (the supplied artwork, its light sweeping across now and then)
-	var logo := LogoArt.make("logo", 340.0)
+	# --- the mark (the supplied artwork, its light sweeping across now and then)
+	var logo := LogoArt.make("logo", lerpf(196.0, 250.0, big))
 	col.add_child(logo)
 	blocks.append(logo)
-	# The 2026-12-11 artwork is the NS mark alone: the name goes under it in
-	# the logo's wide italic, as the old lock-up's "NEVER STOP" line did.
-	var name_l := _label("N E V E R   S T O P", 15, UiStyle.SILVER, "wide")
+	var name_l := _label("N E V E R   S T O P", 11, Color(UiStyle.SILVER, 0.7), "wide")
 	col.add_child(name_l)
 	blocks.append(name_l)
 	var g1 := Control.new()
-	g1.custom_minimum_size.y = 16
+	g1.custom_minimum_size.y = 20
+	g1.mouse_filter = MOUSE_FILTER_IGNORE
 	col.add_child(g1)
 
-	# --- mode selector
+	# --- the modes
 	var cards := HBoxContainer.new()
-	cards.add_theme_constant_override("separation", 8)
+	cards.add_theme_constant_override("separation", 10)
+	cards.mouse_filter = MOUSE_FILTER_IGNORE
 	col.add_child(cards)
 	blocks.append(cards)
 	_mode_cards.clear()
@@ -360,38 +375,45 @@ func _build_title() -> void:
 			_select_mode(mid))
 		cards.add_child(card)
 		_mode_cards.append(card)
+	var g2 := Control.new()
+	g2.custom_minimum_size.y = 12
+	g2.mouse_filter = MOUSE_FILTER_IGNORE
+	col.add_child(g2)
 	_mode_detail = ModeDetail.new()
-	_mode_detail.custom_minimum_size = Vector2(600, 46)
+	_mode_detail.custom_minimum_size = Vector2(lerpf(560.0, 700.0, big), 44)
 	_mode_detail.mouse_filter = MOUSE_FILTER_IGNORE
 	col.add_child(_mode_detail)
 	blocks.append(_mode_detail)
 	_mode_detail.show_mode(_mode_sel)
-	var g2 := Control.new()
-	g2.custom_minimum_size.y = 6
-	col.add_child(g2)
+	var g3 := Control.new()
+	g3.custom_minimum_size.y = 12
+	g3.mouse_filter = MOUSE_FILTER_IGNORE
+	col.add_child(g3)
 
-	# --- PLAY + what it starts
+	# --- PLAY (what it starts is written on it)
 	var go := VBoxContainer.new()
-	go.add_theme_constant_override("separation", 6)
+	go.add_theme_constant_override("separation", 8)
+	go.mouse_filter = MOUSE_FILTER_IGNORE
 	col.add_child(go)
 	blocks.append(go)
-	var play := _btn("PLAY", func(): _transition(func(): game.start_mode(_mode_sel)), true, 34)
-	play.name = "PLAY"
-	play.custom_minimum_size = Vector2(500, 66)
-	play.size_flags_horizontal = SIZE_SHRINK_BEGIN
-	PlayPulse.attach(play)
-	go.add_child(play)
-	_play_sub = _label("", 13, UiStyle.DIM, "caps")
-	go.add_child(_play_sub)
+	_play_btn = PlayButton.new()
+	_play_btn.name = "PLAY"
+	_play_btn.pressed.connect(func():
+		if game.has_method("ui_click"):
+			game.ui_click()
+		_apply_car_switch()
+		_transition(func(): game.start_mode(_mode_sel)))
+	_play_btn.custom_minimum_size = Vector2(lerpf(420.0, 520.0, big), lerpf(62.0, 72.0, big))
+	go.add_child(_play_btn)
 	_update_play_sub()
 
 	# Last Car Standing (online prototype: direct-address ENet, no public
 	# matchmaking or hosting yet) stays out of the public build until it is a
 	# real service. Development builds reach it with --online (NS-01).
 	if game.online_enabled():
-		var online := _btn("LAST CAR STANDING  ·  ONLINE", func(): _transition(func(): game.start_mode("lcs")), false, 16)
+		var online := _btn("LAST CAR STANDING  ·  ONLINE", func(): _transition(func(): game.start_mode("lcs")), false, 15)
 		online.name = "LAST CAR STANDING"
-		online.custom_minimum_size = Vector2(500, 44)
+		online.custom_minimum_size = Vector2(400, 40)
 		online.size_flags_horizontal = SIZE_SHRINK_BEGIN
 		go.add_child(online)
 
@@ -400,9 +422,9 @@ func _build_title() -> void:
 	sp2.mouse_filter = MOUSE_FILTER_IGNORE
 	col.add_child(sp2)
 
-	# --- navigation + the car's name plate
+	# --- navigation + the car switcher
 	var foot := HBoxContainer.new()
-	foot.add_theme_constant_override("separation", 8)
+	foot.add_theme_constant_override("separation", 4)
 	foot.mouse_filter = MOUSE_FILTER_IGNORE
 	col.add_child(foot)
 	blocks.append(foot)
@@ -410,8 +432,8 @@ func _build_title() -> void:
 			["Records", "records", "records", ""], ["How to play", "help", "help", ""]]:
 		var target: String = d[1]
 		var tab: String = d[3]
-		var label: String = {"Records": "Career", "How to play": "How to play"}.get(d[0], d[0])
-		var b := GlyphButton.make(self, d[2], label, func():
+		var label: String = {"Records": "Career"}.get(d[0], d[0])
+		var b := NavButton.make(self, d[2], label, func():
 			_back_to = "title"
 			if tab != "":
 				_garage_tab = tab
@@ -419,16 +441,15 @@ func _build_title() -> void:
 				_garage_tab = "performance"
 			show_screen(target))
 		b.name = d[0]
+		b.size_flags_vertical = SIZE_SHRINK_END
 		foot.add_child(b)
 	var fsp := Control.new()
 	fsp.size_flags_horizontal = SIZE_EXPAND_FILL
 	fsp.mouse_filter = MOUSE_FILTER_IGNORE
 	foot.add_child(fsp)
-	var plate := CarPlate.new()
-	plate.car_id = game.car_id
-	plate.custom_minimum_size = Vector2(250, 56)
-	plate.size_flags_vertical = SIZE_SHRINK_END
-	foot.add_child(plate)
+	var sw := CarSwitch.make(self)
+	sw.size_flags_vertical = SIZE_SHRINK_END
+	foot.add_child(sw)
 
 	# Daily streak bonus: a banner once per launch, not a permanent chip.
 	if game.daily.get("claimed", false) and not _daily_shown:
@@ -439,6 +460,68 @@ func _build_title() -> void:
 	_intro(blocks)
 	var hold := maxf(0.0, (_intro_hold_until - Time.get_ticks_msec()) / 1000.0)
 	logo.play_intro(hold + 0.1)
+
+
+## Cash on the title: a quiet glass chip, the figure in the display face.
+func _cash_chip() -> Control:
+	var p := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0, 0, 0, 0.42)
+	sb.border_color = Color(1, 1, 1, 0.1)
+	sb.set_border_width_all(1)
+	sb.border_width_left = 3
+	sb.border_color = Color(1, 1, 1, 0.1)
+	sb.skew = Vector2(0.12, 0)
+	sb.anti_aliasing = true
+	sb.content_margin_left = 16
+	sb.content_margin_right = 16
+	sb.content_margin_top = 5
+	sb.content_margin_bottom = 5
+	p.add_theme_stylebox_override("panel", sb)
+	p.size_flags_vertical = SIZE_SHRINK_CENTER
+	p.mouse_filter = MOUSE_FILTER_IGNORE
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 8)
+	h.mouse_filter = MOUSE_FILTER_IGNORE
+	p.add_child(h)
+	var cl := _label("CASH", 10, UiStyle.DIM, "caps")
+	cl.size_flags_vertical = SIZE_SHRINK_CENTER
+	h.add_child(cl)
+	var l := _cash_label(18)
+	h.add_child(l)
+	return p
+
+
+## The title's car switcher: step through the cars you own without leaving
+## the menu. The plate changes at once; the car behind it is swapped once
+## you stop tapping (a respawn per tap would hitch).
+func title_car_step(d: int) -> void:
+	var owned: Array = CarCatalog.ORDER.filter(func(id): return id in SaveData.data["owned"])
+	if owned.size() < 2:
+		toast("Buy more cars in the Garage.")
+		return
+	var i := owned.find(game.car_id)
+	var id: String = owned[posmod(i + d, owned.size())]
+	SaveData.data["car"] = id
+	game.car_id = id
+	_car_switch_t = 0.0 if DisplayServer.get_name() == "headless" else 0.32
+	_car_switch_pending = true
+	Settings.haptic(10, 0.3)
+	if game.audio and game.audio.has_method("ui_whoosh"):
+		game.audio.ui_whoosh()
+	for sw in find_children("*", "CarSwitch", true, false):
+		(sw as CarSwitch).show_car(id, d)
+	_update_play_sub()
+	if _car_switch_t <= 0.0:
+		_apply_car_switch()
+
+
+func _apply_car_switch() -> void:
+	if not _car_switch_pending:
+		return
+	_car_switch_pending = false
+	SaveData.save()
+	game.select_car(game.car_id)
 
 
 ## Rank: a slanted red plate with the number, the name and a segmented bar.
@@ -545,17 +628,14 @@ func _select_mode(mid: String) -> void:
 
 
 func _update_play_sub() -> void:
-	if _play_sub == null or not is_instance_valid(_play_sub):
+	if _play_btn == null or not is_instance_valid(_play_btn):
 		return
 	var car := str(CarCatalog.CARS[game.car_id]["name"])
 	var bits := [str(game.MODE_NAMES[_mode_sel]), car]
 	if _mode_sel == "chase":
 		bits.append(str(Progression.STARTS.get(SaveData.data["start"], Progression.STARTS["downtown"])["name"]))
-	elif _mode_sel == "tournament":
-		bits.append("24 drivers, 3 rounds")
-	else:
-		bits.append("10 cars, no police")
-	_play_sub.text = "  ".join(["", "  /  ".join(bits).to_upper()])
+	_play_btn.sub = "  ·  ".join(bits).to_upper()
+	_play_btn.accent = MODE_ACCENT.get(_mode_sel, UiStyle.RED)
 
 
 ## A slanted black wipe with a red leading edge crosses the screen, `cb` runs
@@ -864,26 +944,6 @@ class RankBadge:
 		UiStyle.text(self, Vector2((size.x - w) * 0.5, size.y * 0.5 + 9), t, 24, UiStyle.WHITE, "display")
 
 
-## The selected car's name plate, low on the right of the title.
-class CarPlate:
-	extends Control
-	var car_id := ""
-	func _init() -> void:
-		mouse_filter = MOUSE_FILTER_IGNORE
-	func _draw() -> void:
-		if not CarCatalog.CARS.has(car_id):
-			return
-		var info: Dictionary = CarCatalog.CARS[car_id]
-		var name := str(info["name"]).to_upper()
-		var cls := str(info.get("class", "")).to_upper()
-		var w := UiStyle.text_width(name, 30, "display")
-		var x := size.x - w
-		UiStyle.text(self, Vector2(x, size.y - 12), name, 30, UiStyle.WHITE, "display")
-		var cw := UiStyle.text_width(cls, 11, "caps")
-		UiStyle.text(self, Vector2(size.x - cw, size.y - 44), cls, 11, UiStyle.DIM, "caps")
-		UiStyle.rule(self, Vector2(size.x - maxf(w, cw) - 30, size.y - 4), maxf(w, cw) + 30, UiStyle.RED, 2.0)
-
-
 ## The supplied logo as an image (never redrawn): a red-edged wipe reveals it
 ## on the intro, then a metallic light sweep crosses it every few seconds.
 class LogoArt:
@@ -925,31 +985,6 @@ class LogoArt:
 				_t = -1.0
 				_next = 6.5
 				_mat.set_shader_parameter("sweep", -1.0)
-
-
-## PLAY breathes: a red glow swells under it (not on Reduce motion).
-class PlayPulse:
-	extends Control
-	static func attach(b: Button) -> void:
-		var p := PlayPulse.new()
-		p.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		p.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		p.show_behind_parent = true
-		b.add_child(p)
-	func _process(_dt: float) -> void:
-		queue_redraw()
-	func _draw() -> void:
-		if Settings.reduce_motion:
-			return
-		var t := Time.get_ticks_msec() / 1000.0
-		var k := 0.5 + 0.5 * sin(t * 2.4)
-		var g := 4.0 + 8.0 * k
-		# A cool silver halo breathing round the plate (the button is the logo's metal now).
-		UiStyle.slant(self, Rect2(Vector2(-g, -g * 0.5), size + Vector2(g * 2.0, g)), Color(UiStyle.SILVER, 0.05 + 0.06 * k), UiStyle.LEAN * 0.72)
-		# A highlight glides along the top edge.
-		var x := fmod(t * 0.45, 1.6) - 0.3
-		if x > 0.0 and x < 1.0:
-			draw_rect(Rect2(size.x * x, 0, size.x * 0.18, 2), Color(1, 1, 1, 0.5 * sin(x * PI)))
 
 
 ## The menu's wipe: phase 0 → 1 a slanted black panel with a red leading edge
@@ -1095,22 +1130,136 @@ class GlyphButton:
 		Glyph.draw(self, glyph, at, s, UiStyle.WHITE if (is_hovered() or has_focus()) else UiStyle.SILVER)
 
 
-## A game mode on the title: a slanted card cut from a real frame of that
-## mode (assets/ui/modes/<mode>.jpg, slowly panning), its own motion on top
-## (Pursuit: a light bar strobing across the top; Sky Arena: cloud drifting
-## past; Sky Tournament: confetti), then the icon, name and your record. The
-## selected card widens and lights up; the others dim back.
+## Each mode's own colour on the title (cards, PLAY's cap): Pursuit the
+## brand red, Sky Arena an open-sky cyan, Sky Tournament trophy gold.
+const MODE_ACCENT := {"chase": Color("#EC0A10"), "sky": Color("#4FD2FF"), "tournament": Color("#FFC23D")}
+
+
+## Press feedback shared by the title's controls: a quick dip in scale on
+## touch-down, back with a little overshoot on release.
+static func press_feedback(b: BaseButton) -> void:
+	b.button_down.connect(func():
+		b.pivot_offset = b.size * 0.5
+		if Settings.reduce_motion:
+			return
+		var tw := b.create_tween()
+		tw.tween_property(b, "scale", Vector2(0.965, 0.965), 0.07).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT))
+	b.button_up.connect(func():
+		var tw := b.create_tween()
+		tw.tween_property(b, "scale", Vector2.ONE, 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT))
+
+
+## Rank on the title: a small red plate with the number, the rank's name,
+## a hairline of progress and what the next one takes.
+class TitleRank:
+	extends Control
+	var rank := 1
+	var title := ""
+	var k := 0.0
+	var next := ""
+	func _init() -> void:
+		mouse_filter = MOUSE_FILTER_IGNORE
+		custom_minimum_size = Vector2(250, 40)
+		var xp := int(SaveData.data.get("xp", 0))
+		var ri := Progression.rank_index(xp)
+		rank = ri + 1
+		title = Progression.rank_name(xp).to_upper()
+		k = Progression.rank_progress(xp)
+		if ri < Progression.RANKS.size() - 1:
+			next = "%s XP TO %s" % [UiStyle.thousands(int(Progression.RANKS[ri + 1][1]) - xp), str(Progression.RANKS[ri + 1][0]).to_upper()]
+		else:
+			next = "TOP RANK"
+	func _draw() -> void:
+		var bh := 34.0
+		var by := (size.y - bh) * 0.5
+		UiStyle.slant(self, Rect2(0, by, 40, bh), UiStyle.RED, 0.12)
+		var t := str(rank)
+		var w := UiStyle.text_width(t, 19, "display")
+		UiStyle.text(self, Vector2((40 - w) * 0.5, by + bh * 0.5 + 7), t, 19, UiStyle.WHITE, "display")
+		var x := 52.0
+		UiStyle.text(self, Vector2(x, by + 13), title, 14, UiStyle.WHITE, "display")
+		var lw := 150.0
+		draw_rect(Rect2(x, by + 19, lw, 2), Color(1, 1, 1, 0.16))
+		draw_rect(Rect2(x, by + 19, lw * k, 2), UiStyle.SILVER)
+		draw_rect(Rect2(x + lw * k - 2, by + 18, 3, 4), UiStyle.RED)
+		UiStyle.text(self, Vector2(x, by + 33), next, 10, UiStyle.DIM, "caps")
+
+
+## Footer / top-bar navigation: an icon and a word, no box. Hover or focus
+## brightens it and draws a short red underline; icon-only when label is "".
+class NavButton:
+	extends Button
+	var glyph := ""
+	var _hot := 0.0
+	static func make(menus: Control, kind: String, label: String, cb: Callable) -> NavButton:
+		var b := NavButton.new()
+		b.glyph = kind
+		b.text = label.to_upper()
+		b.flat = true
+		b.focus_mode = Control.FOCUS_ALL
+		b.add_theme_font_override("font", UiStyle.font("caps"))
+		b.add_theme_font_size_override("font_size", 13)
+		for c in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
+			b.add_theme_color_override(c, Color(0, 0, 0, 0))
+		var empty := StyleBoxEmpty.new()
+		for s in ["normal", "hover", "pressed", "hover_pressed", "focus", "disabled"]:
+			b.add_theme_stylebox_override(s, empty)
+		var w := 44.0 if label == "" else UiStyle.text_width(b.text, 13, "caps") + 52.0
+		b.custom_minimum_size = Vector2(w, 44)
+		b.pressed.connect(func():
+			var g = menus.get("game")
+			if g and g.has_method("ui_click"):
+				g.ui_click()
+			Settings.haptic(8, 0.25)
+			cb.call())
+		for sig in ["mouse_entered", "mouse_exited", "focus_entered", "focus_exited"]:
+			b.connect(sig, b.set_process.bind(true))
+		Menus.press_feedback(b)
+		return b
+	func _process(dt: float) -> void:
+		var want := 1.0 if (is_hovered() or has_focus()) else 0.0
+		_hot = move_toward(_hot, want, dt * 8.0)
+		queue_redraw()
+		if _hot == want:
+			set_process(false)
+	func _draw() -> void:
+		var col := UiStyle.SILVER.lerp(UiStyle.WHITE, _hot)
+		col.a = lerpf(0.82, 1.0, _hot)
+		if text == "":
+			if _hot > 0.0:
+				draw_circle(size * 0.5, 20.0, Color(1, 1, 1, 0.08 * _hot))
+			Glyph.draw(self, glyph, size * 0.5, 19.0, col)
+			if has_focus():
+				draw_arc(size * 0.5, 21.0, 0, TAU, 32, Color(UiStyle.WHITE, 0.9), 2.0, true)
+			return
+		Glyph.draw(self, glyph, Vector2(18, size.y * 0.5 - 1), 16.0, col)
+		var f := UiStyle.font("caps")
+		f.draw_string(get_canvas_item(), Vector2(36, size.y * 0.5 + 5), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, col)
+		if _hot > 0.0:
+			var tw := UiStyle.text_width(text, 13, "caps")
+			draw_rect(Rect2(36, size.y * 0.5 + 11, tw * _hot, 2), UiStyle.RED if not has_focus() else UiStyle.WHITE)
+
+
+## A game mode on the title: a card cut from a real frame of that mode
+## (assets/ui/modes/<mode>.jpg, drifting slowly), in its own colour, with its
+## own motion on top (Pursuit: a light bar strobing; Sky Arena: cloud
+## drifting past; Sky Tournament: confetti). The chosen card opens wide and
+## says what the mode is; the others narrow and dim back.
 class ModeCard:
 	extends Button
 	const NAMES := {"chase": "Pursuit", "sky": "Sky Arena", "tournament": "Sky Tournament"}
-	const W_SEL := 270.0
-	const W_OFF := 180.0
-	const H := 140.0
-	const LEAN := 0.16
+	const TAGS := {"chase": "Solo  ·  Endless pursuit", "sky": "10 cars  ·  Last one on the deck",
+		"tournament": "24 drivers  ·  3 rounds  ·  1 crown"}
+	const LEAN := 0.07
+	## Card size: larger on a tall (iPad) canvas, set by _build_title.
+	static var W_SEL := 304.0
+	static var W_OFF := 128.0
+	static var H := 150.0
 	var mode := "chase"
 	var stat := ""
 	var selected := false
 	var art: Texture2D
+	var accent := Color.WHITE
 	var _sel_k := 0.0
 	var _t := 0.0
 	var _seed := 0.0
@@ -1123,15 +1272,17 @@ class ModeCard:
 		b.focus_mode = Control.FOCUS_ALL
 		b.custom_minimum_size = Vector2(W_OFF, H)
 		b.tooltip_text = NAMES[m]
+		b.accent = Menus.MODE_ACCENT[m]
 		var path := "res://assets/ui/modes/%s.jpg" % m
 		if ResourceLoader.exists(path):
 			b.art = load(path)
 		b._seed = float(m.hash() % 1000) * 0.01
+		Menus.press_feedback(b)
 		return b
 	func _process(dt: float) -> void:
 		_t += dt
 		var want := 1.0 if selected else 0.0
-		var k := move_toward(_sel_k, want, dt * (99.0 if Settings.reduce_motion else 4.5))
+		var k := move_toward(_sel_k, want, dt * (99.0 if Settings.reduce_motion else 4.0))
 		_sel_k = k
 		var e := k * k * (3.0 - 2.0 * k)
 		custom_minimum_size.x = lerpf(W_OFF, W_SEL, e)
@@ -1146,73 +1297,89 @@ class ModeCard:
 		var pts := _poly(r)
 		var e := _sel_k * _sel_k * (3.0 - 2.0 * _sel_k)
 		var still := Settings.reduce_motion
-		# --- the frame, cover-cropped, drifting slowly (faster when chosen)
+		var hot := is_hovered() or has_focus()
+		# --- the frame, cover-cropped, drifting slowly
 		if art:
 			var ts := art.get_size()
-			var cover := maxf(size.x / ts.x, size.y / ts.y) * 1.08
-			var vis := size / (ts * cover)          # visible part of the image (0..1)
-			var pan := 0.0 if still else _t * (0.012 + 0.02 * e) + _seed
-			var ox := (1.0 - vis.x) * (0.5 + 0.5 * sin(pan))
-			var oy := (1.0 - vis.y) * (0.5 + 0.35 * cos(pan * 0.7))
+			var cover := maxf(W_SEL / ts.x, size.y / ts.y) * 1.06
+			var vis := size / (ts * cover)
+			var pan := 0.0 if still else _t * 0.018 + _seed
+			var ox := (1.0 - vis.x) * (0.5 + 0.42 * sin(pan))
+			var oy := (1.0 - vis.y) * (0.5 + 0.3 * cos(pan * 0.7))
 			var uvs := PackedVector2Array()
 			for p in pts:
 				uvs.append(Vector2(ox + p.x / size.x * vis.x, oy + p.y / size.y * vis.y))
-			var lum := lerpf(0.65, 1.0, e)
-			if is_hovered() or has_focus():
-				lum = minf(1.0, lum + 0.12)
-			draw_colored_polygon(pts, Color(lum, lum, lum * 1.04), uvs, art)
+			var lum := lerpf(0.6, 1.0, e) + (0.1 if hot else 0.0)
+			draw_colored_polygon(pts, Color(lum, lum, lum), uvs, art)
 		else:
 			draw_colored_polygon(pts, Color(UiStyle.STEEL, 0.95))
-		# --- each mode's own motion
+		# --- each mode's own motion (quiet on the narrow cards)
+		var amt := 0.3 + 0.7 * e
 		match mode:
 			"chase":
-				# A light bar strobing along the top edge: red, then blue.
 				var ph := fmod(_t * 2.6, 2.0) if not still else 0.0
 				var on_red := ph < 1.0
-				var a := (0.55 + 0.45 * sin(_t * 26.0)) * (0.35 + 0.65 * e)
+				var a := (0.55 + 0.45 * sin(_t * 26.0)) * amt
 				var half := size.x * 0.5
 				var x0 := 0.0 if on_red else half
 				var col := UiStyle.RED_HOT if on_red else UiStyle.BLUE
-				for k in 6:
-					var hgt := size.y * (0.12 + k * 0.05)
-					draw_colored_polygon(_clip_top(x0, half, hgt), Color(col, a * 0.09))
-			"sky":
-				# Cloud wisps drifting past low on the card.
 				for k in 4:
+					draw_colored_polygon(_clip_top(x0, half, size.y * (0.1 + k * 0.05)), Color(col, a * 0.07))
+			"sky":
+				for k in 3:
 					var sp := 14.0 + k * 9.0
 					var x := fmod((0.0 if still else _t) * sp + k * 97.0 + _seed * 40.0, size.x + 160.0) - 80.0
-					var y := size.y * (0.52 + 0.09 * k)
+					var y := size.y * (0.5 + 0.1 * k)
 					var rw := 70.0 + k * 22.0
 					for q in 3:
 						draw_circle(Vector2(x + q * rw * 0.3, y + absf(q - 1) * 6.0), rw * (0.28 - absf(q - 1) * 0.07),
-							Color(1, 1, 1, (0.05 + 0.05 * e)))
+							Color(1, 1, 1, 0.05 * amt))
 			"tournament":
-				# Confetti in the stage colours, tumbling down.
-				var cols := [TourneyKit.LEMON, TourneyKit.LIME, Color("#FF5FA2"), Color("#38C8FF"), UiStyle.WHITE]
-				for k in 16:
+				var cols := [accent, UiStyle.WHITE, Color("#FF5FA2"), Color("#38C8FF")]
+				for k in 12:
 					var fx := fposmod(sin(k * 12.9898 + _seed) * 43758.5453, 1.0)
 					var fall := fposmod((0.0 if still else _t) * (0.12 + 0.05 * fposmod(k * 0.37, 1.0)) + fx * 3.1, 1.0)
-					var p := Vector2(fx * size.x + 8.0 * sin(_t * 2.0 + k), fall * size.y * 0.8)
-					var ang := _t * 3.0 + k
-					draw_set_transform(p, ang, Vector2.ONE)
-					draw_rect(Rect2(-3, -1.5, 6, 3), Color(cols[k % cols.size()], 0.35 + 0.55 * e))
+					var p := Vector2(fx * size.x + 8.0 * sin(_t * 2.0 + k), fall * size.y * 0.7)
+					draw_set_transform(p, _t * 3.0 + k, Vector2.ONE)
+					draw_rect(Rect2(-3, -1.5, 6, 3), Color(cols[k % cols.size()], 0.5 * amt))
 				draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 		# --- a dark foot for the type
-		var foot := PackedVector2Array([Vector2(r.position.x + size.y * LEAN * 0.45, size.y * 0.45), Vector2(size.x - size.y * LEAN * 0.45, size.y * 0.45),
-			Vector2(size.x - size.y * LEAN, size.y), Vector2(0, size.y)])
-		draw_polygon(foot, PackedColorArray([Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0, 0, 0, 0.88), Color(0, 0, 0, 0.88)]))
-		# --- selection: outline + a red bar filling along the bottom
+		var lean := size.y * LEAN
+		var foot := PackedVector2Array([Vector2(lean * 0.4, size.y * 0.38), Vector2(size.x - lean * 0.4, size.y * 0.38),
+			Vector2(size.x - lean, size.y), Vector2(0, size.y)])
+		draw_polygon(foot, PackedColorArray([Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0, 0, 0, 0.9), Color(0, 0, 0, 0.9)]))
+		# --- the mode's colour: a hairline along the top, a bar along the
+		# bottom that fills as the card is chosen
+		draw_colored_polygon(PackedVector2Array([Vector2(lean, 0), Vector2(size.x, 0), Vector2(size.x - lean * 0.02, 2), Vector2(lean * 0.98, 2)]),
+			Color(accent, 0.35 + 0.5 * e))
 		if e > 0.0:
-			var lean := size.y * LEAN
-			draw_colored_polygon(PackedVector2Array([Vector2(0, size.y - 5), Vector2((size.x - lean) * e + lean * 0.04, size.y - 5),
-				Vector2((size.x - lean) * e, size.y), Vector2(0, size.y)]), UiStyle.RED)
-			UiStyle.slant_outline(self, r, Color(UiStyle.WHITE, 0.55 * e), 1.5, LEAN)
+			draw_colored_polygon(PackedVector2Array([Vector2(0, size.y - 3), Vector2((size.x - lean) * e, size.y - 3),
+				Vector2((size.x - lean) * e - lean * 0.02, size.y), Vector2(0, size.y)]), accent)
+			UiStyle.slant_outline(self, r, Color(UiStyle.WHITE, 0.22 * e), 1.0, LEAN)
 		if has_focus():
-			UiStyle.slant_outline(self, r.grow(2.0), Color(UiStyle.WHITE, 0.9), 2.0, LEAN)
-		Glyph.draw(self, mode, Vector2(24, size.y - 50), 20.0, UiStyle.WHITE if selected else UiStyle.TITANIUM, _t)
-		UiStyle.text(self, Vector2(16, size.y - 22), NAMES[mode].to_upper(), 16 if e > 0.5 else 14,
-			UiStyle.WHITE if selected else UiStyle.SILVER, "display")
-		UiStyle.text(self, Vector2(16, size.y - 8), stat.to_upper(), 10, UiStyle.DIM, "caps")
+			UiStyle.slant_outline(self, r.grow(3.0), Color(UiStyle.WHITE, 0.9), 2.0, LEAN)
+		# --- type: icon, name (two lines on a narrow card), and on the chosen
+		# card the mode's line in its colour, then your record
+		var name := str(NAMES[mode]).to_upper()
+		var fs := int(lerpf(13.0, 18.0, e))
+		var lines := [name]
+		if UiStyle.text_width(name, fs, "display") > size.x - 26.0 and name.contains(" "):
+			lines = [name.get_slice(" ", 0), name.substr(name.find(" ") + 1)]
+		var y := size.y - 14.0 - lerpf(0.0, 16.0, e)
+		for i in lines.size():
+			var ln: String = lines[lines.size() - 1 - i]
+			UiStyle.text(self, Vector2(14, y - i * (fs + 2)), ln, fs, UiStyle.WHITE.lerp(UiStyle.SILVER, 1.0 - e), "display")
+		# Top: the icon, and on the chosen card the mode's line beside it on a
+		# dark tab (reads over any frame).
+		var a := clampf((e - 0.4) / 0.6, 0.0, 1.0)
+		if a > 0.0:
+			var tag := str(TAGS[mode]).to_upper()
+			var tw := UiStyle.text_width(tag, 10, "caps")
+			UiStyle.slant(self, Rect2(lean * 0.5 + 6, 10, tw + 46, 22), Color(0, 0, 0, 0.62 * a), 0.3)
+			UiStyle.text(self, Vector2(lean + 36, 25), tag, 10, Color(UiStyle.WHITE, a), "caps")
+		Glyph.draw(self, mode, Vector2(lean + 20, 21), 16.0, accent if e > 0.3 else UiStyle.SILVER, _t)
+		if e > 0.02:
+			UiStyle.text(self, Vector2(14, size.y - 12), stat.to_upper(), 10, Color(UiStyle.DIM, UiStyle.DIM.a * a), "caps")
 	## The top band of the card from x0 to x0+w, `h` deep (inside the slant).
 	func _clip_top(x0: float, w: float, h: float) -> PackedVector2Array:
 		var lean := size.y * LEAN
@@ -1221,14 +1388,14 @@ class ModeCard:
 		return PackedVector2Array([Vector2(maxf(x0, lean), 0), Vector2(minf(x0 + w, size.x), 0), Vector2(rr, h), Vector2(l, h)])
 
 
-## Under the cards: what the chosen mode asks of you and what it pays,
-## sliding in fresh each time the choice changes.
+## Under the cards: what the chosen mode asks of you, and what it pays as a
+## row of small chips; slides in fresh each time the choice changes.
 class ModeDetail:
 	extends Control
 	const INFO := {
-		"chase": ["Outrun the police for as long as you can. The heat keeps climbing.", "Cash for every point  ·  Contracts  ·  XP"],
-		"sky": ["Shove nine rivals off a shrinking disc above the clouds.", "Win bonus 2,500  ·  Cash per KO  ·  XP"],
-		"tournament": ["24 drivers. Race, survive, then win the final for the crown.", "Up to $2,400  ·  Tournament levels  ·  XP"],
+		"chase": ["Outrun the police for as long as you can. The heat keeps climbing.", ["Cash per point", "Contracts", "XP"]],
+		"sky": ["Shove nine rivals off a shrinking deck above the clouds.", ["Win bonus $2,500", "Cash per KO", "XP"]],
+		"tournament": ["Race, survive, then win the final. 24 drivers, one crown.", ["Up to $2,400", "Tourney levels", "XP"]],
 	}
 	var mode := ""
 	var _t := 1.0
@@ -1237,21 +1404,197 @@ class ModeDetail:
 			return
 		mode = m
 		_t = 1.0 if Settings.reduce_motion else 0.0
+		queue_redraw()
 	func _process(dt: float) -> void:
 		if _t < 1.0:
-			_t = minf(1.0, _t + dt * 3.2)
+			_t = minf(1.0, _t + dt * 3.4)
 			queue_redraw()
 	func _draw() -> void:
 		if not INFO.has(mode):
 			return
 		var e := 1.0 - pow(1.0 - _t, 3.0)
-		var dx := -24.0 * (1.0 - e)
-		var a := e
-		UiStyle.slash(self, Vector2(4 + dx, 4), 5.0, 15.0, Color(UiStyle.RED, a))
-		UiStyle.text(self, Vector2(18 + dx, 16), "OBJECTIVE", 10, Color(UiStyle.RED_HOT, a), "caps")
-		UiStyle.text(self, Vector2(98 + dx, 16), str(INFO[mode][0]), 13, Color(UiStyle.WHITE, a), "semibold", HORIZONTAL_ALIGNMENT_LEFT, size.x - 100.0)
-		UiStyle.text(self, Vector2(18 + dx * 1.4, 36), "REWARDS", 10, Color(UiStyle.RED_HOT, a), "caps")
-		UiStyle.text(self, Vector2(98 + dx * 1.4, 36), str(INFO[mode][1]).to_upper(), 11, Color(UiStyle.SILVER, a), "caps")
+		var dx := -18.0 * (1.0 - e)
+		var acc: Color = Menus.MODE_ACCENT[mode]
+		draw_rect(Rect2(dx, 2, 2, 15), Color(acc, e))
+		UiStyle.text(self, Vector2(12 + dx, 15), str(INFO[mode][0]), 14, Color(UiStyle.WHITE, e), "semibold", HORIZONTAL_ALIGNMENT_LEFT, size.x - 14.0)
+		var x := 12.0 + dx * 1.4
+		var f := UiStyle.font("caps")
+		for chip: String in INFO[mode][1]:
+			var t := chip.to_upper()
+			var w := UiStyle.text_width(t, 10, "caps") + 16.0
+			var r := Rect2(x, 26, w, 17)
+			draw_rect(r, Color(1, 1, 1, 0.06 * e))
+			draw_rect(r, Color(1, 1, 1, 0.16 * e), false, 1.0)
+			f.draw_string(get_canvas_item(), Vector2(x + 8, 38), t, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(UiStyle.SILVER, e))
+			x += w + 6.0
+
+
+## PLAY: the logo's brushed silver with the chosen mode's colour as the cap,
+## what it starts written small on the plate, a highlight gliding along the
+## top edge now and then. Pressed: darker and dipped (press_feedback).
+class PlayButton:
+	extends Button
+	var sub := ""
+	var accent := UiStyle.RED
+	var _t := 0.0
+	func _init() -> void:
+		text = "PLAY"
+		flat = true
+		focus_mode = Control.FOCUS_ALL
+		custom_minimum_size = Vector2(420, 62)
+		size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		add_theme_font_size_override("font_size", 30)
+		for c in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color", "font_hover_pressed_color"]:
+			add_theme_color_override(c, Color(0, 0, 0, 0))
+		var empty := StyleBoxEmpty.new()
+		for s in ["normal", "hover", "pressed", "hover_pressed", "focus", "disabled"]:
+			add_theme_stylebox_override(s, empty)
+		Menus.press_feedback(self)
+	func _process(dt: float) -> void:
+		_t += dt
+		queue_redraw()
+	func _draw() -> void:
+		var h := size.y
+		var w := size.x
+		var lean := 0.22
+		var d := h * lean
+		var cap_w := 16.0
+		var gap := 5.0
+		var p_end := w - gap - cap_w
+		var plate := Rect2(0, 0, p_end, h)
+		var hot := is_hovered() or has_focus()
+		var k := -0.14 if is_pressed() else (0.05 if hot else 0.0)
+		UiStyle.slant(self, Rect2(Vector2(2, 4), plate.size), Color(0, 0, 0, 0.4), lean)
+		UiStyle.metal(self, plate, lean, k)
+		draw_line(Vector2(d, 1.0), Vector2(p_end, 1.0), Color(1, 1, 1, 0.85), 1.0, true)
+		UiStyle.slash(self, Vector2(p_end - d + gap, 0), cap_w, h, accent.lightened(0.15) if hot else accent, lean)
+		# A highlight sweeps the top edge every few seconds.
+		if not Settings.reduce_motion:
+			var x := fmod(_t * 0.4, 2.2) - 0.2
+			if x > 0.0 and x < 1.0:
+				draw_rect(Rect2(d + (p_end - d) * x, 1, (p_end - d) * 0.16, 2), Color(1, 1, 1, 0.7 * sin(x * PI)))
+		var f := UiStyle.font("display")
+		var ty := h * 0.5 + 11.0
+		f.draw_string(get_canvas_item(), Vector2(d + 18, ty), "PLAY", HORIZONTAL_ALIGNMENT_LEFT, -1, 30, UiStyle.METAL_INK)
+		# The triangle "go" mark after the word.
+		var pw := f.get_string_size("PLAY", HORIZONTAL_ALIGNMENT_LEFT, -1, 30).x
+		var gx := d + 30 + pw
+		draw_colored_polygon(PackedVector2Array([Vector2(gx, h * 0.5 - 7), Vector2(gx + 11, h * 0.5), Vector2(gx, h * 0.5 + 7)]), UiStyle.METAL_INK)
+		var sf := UiStyle.font("caps")
+		var sw := sf.get_string_size(sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+		sf.draw_string(get_canvas_item(), Vector2(p_end - d * 0.5 - 14 - sw, ty - 4), sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(UiStyle.METAL_INK, 0.62))
+		if has_focus():
+			UiStyle.slant_outline(self, Rect2(-4, -4, w + 8, h + 8), UiStyle.WHITE, 2.0, lean)
+
+
+## Bottom right of the title: the car you'll drive, with arrows to step
+## through the ones you own; tap the name for the Garage.
+class CarSwitch:
+	extends HBoxContainer
+	var menus: Control
+	var plate: Button
+	var _id := ""
+	var _old := ""
+	var _k := 1.0
+	var _dir := 1
+	static func make(m: Control) -> CarSwitch:
+		var s := CarSwitch.new()
+		s.menus = m
+		s.name = "CarSwitch"
+		s.add_theme_constant_override("separation", 2)
+		s.alignment = BoxContainer.ALIGNMENT_END
+		var prev := s._arrow(-1)
+		prev.name = "CarPrev"
+		s.add_child(prev)
+		s.plate = Button.new()
+		s.plate.name = "CarPlate"
+		s.plate.flat = true
+		s.plate.focus_mode = Control.FOCUS_ALL
+		s.plate.custom_minimum_size = Vector2(210, 56)
+		var empty := StyleBoxEmpty.new()
+		for st in ["normal", "hover", "pressed", "hover_pressed", "focus", "disabled"]:
+			s.plate.add_theme_stylebox_override(st, empty)
+		s.plate.pressed.connect(func():
+			var g = m.get("game")
+			if g and g.has_method("ui_click"):
+				g.ui_click()
+			m.set("_back_to", "title")
+			m.set("_garage_tab", "performance")
+			m.call("show_screen", "garage"))
+		s.plate.draw.connect(s._draw_plate)
+		Menus.press_feedback(s.plate)
+		s.add_child(s.plate)
+		var nxt := s._arrow(1)
+		nxt.name = "CarNext"
+		s.add_child(nxt)
+		s._id = str(m.get("game").car_id)
+		return s
+	func _arrow(d: int) -> Button:
+		var b := Button.new()
+		b.flat = true
+		b.focus_mode = Control.FOCUS_ALL
+		b.custom_minimum_size = Vector2(40, 56)
+		b.tooltip_text = "Previous car" if d < 0 else "Next car"
+		var empty := StyleBoxEmpty.new()
+		for st in ["normal", "hover", "pressed", "hover_pressed", "focus", "disabled"]:
+			b.add_theme_stylebox_override(st, empty)
+		b.pressed.connect(func(): menus.call("title_car_step", d))
+		b.draw.connect(func():
+			var hot := b.is_hovered() or b.has_focus()
+			var owned: Array = SaveData.data["owned"]
+			var col := Color(UiStyle.WHITE if hot else UiStyle.SILVER, 1.0 if owned.size() > 1 else 0.3)
+			var c := b.size * 0.5 + Vector2(0, 6)
+			if hot:
+				b.draw_circle(c, 17.0, Color(1, 1, 1, 0.08))
+			var s := 6.0 * d
+			b.draw_polyline(PackedVector2Array([c + Vector2(-s * 0.6, -9), c + Vector2(s * 0.6, 0), c + Vector2(-s * 0.6, 9)]), col, 2.4, true)
+			if b.has_focus():
+				b.draw_arc(c, 18.0, 0, TAU, 28, UiStyle.WHITE, 2.0, true))
+		for sig in ["mouse_entered", "mouse_exited", "focus_entered", "focus_exited"]:
+			b.connect(sig, b.queue_redraw)
+		Menus.press_feedback(b)
+		return b
+	func show_car(id: String, d: int) -> void:
+		_old = _id
+		_id = id
+		_dir = d
+		_k = 1.0 if Settings.reduce_motion else 0.0
+		set_process(true)
+	func _process(dt: float) -> void:
+		if _k >= 1.0:
+			set_process(false)
+			return
+		_k = minf(1.0, _k + dt * 4.5)
+		plate.queue_redraw()
+	func _draw_plate() -> void:
+		var e := 1.0 - pow(1.0 - _k, 3.0)
+		var hot := plate.is_hovered() or plate.has_focus()
+		if _k < 1.0 and _old != "":
+			_name(_old, -_dir * 40.0 * e, 1.0 - e, hot)
+		_name(_id, _dir * 40.0 * (1.0 - e), e if _old != "" else 1.0, hot)
+		var owned: Array = CarCatalog.ORDER.filter(func(id): return id in SaveData.data["owned"])
+		var n := owned.size()
+		var i := owned.find(_id)
+		var sz := plate.size
+		# Owned-car pips along the bottom, the current one red.
+		var pw := 10.0
+		var x0 := sz.x - n * (pw + 3.0)
+		for j in n:
+			plate.draw_rect(Rect2(x0 + j * (pw + 3.0), sz.y - 3, pw, 2), UiStyle.RED if j == i else Color(1, 1, 1, 0.25))
+		if plate.has_focus():
+			plate.draw_rect(Rect2(Vector2(-4, -2), sz + Vector2(8, 4)), Color(UiStyle.WHITE, 0.9), false, 2.0)
+	func _name(id: String, dx: float, a: float, hot: bool) -> void:
+		if not CarCatalog.CARS.has(id) or a <= 0.0:
+			return
+		var info: Dictionary = CarCatalog.CARS[id]
+		var nm := str(info["name"]).to_upper()
+		var cls := str(info.get("class", "")).to_upper()
+		var sz := plate.size
+		var w := UiStyle.text_width(nm, 26, "display")
+		UiStyle.text(plate, Vector2(sz.x - w + dx, sz.y - 12), nm, 26, Color(UiStyle.WHITE, a), "display")
+		var cl := cls + "  ·  GARAGE ›" if hot else cls
+		var cw := UiStyle.text_width(cl, 10, "caps")
+		UiStyle.text(plate, Vector2(sz.x - cw + dx * 0.6, sz.y - 40), cl, 10, Color(UiStyle.DIM if not hot else UiStyle.SILVER, a), "caps")
 
 
 # ---------------------------------------------------------------- pause

@@ -1347,10 +1347,23 @@ func test_9d_title_screen() -> void:
 	await _frames(5)
 	check(game.menus.current == "title", "quit lands on the title")
 	check(game.camera.frame_shift > 0.0, "attract camera frames the car to the side")
-	for n in ["PLAY", "mode_chase", "mode_sky", "mode_tournament", "Garage", "Records", "How to play", "Settings"]:
+	for n in ["PLAY", "mode_chase", "mode_sky", "mode_tournament", "Garage", "Records", "How to play", "Settings", "CarPrev", "CarNext", "CarPlate"]:
 		var b := game.menus.find_child(n, true, false) as Button
 		var vp := game.get_viewport().get_visible_rect()
 		check(b != null and b.is_visible_in_tree() and vp.encloses(b.get_global_rect()), "title: '%s' on screen" % n)
+	# The car switcher steps through owned cars and swaps the attract car.
+	var owned_before: Array = SaveData.data["owned"].duplicate()
+	var car_before: String = game.car_id
+	if not "brute" in SaveData.data["owned"]:
+		SaveData.data["owned"].append("brute")
+	check(_press("CarNext"), "next-car arrow")
+	await _frames(3)
+	check(game.car_id != car_before and game.car_id in SaveData.data["owned"], "the switcher picks another owned car (%s)" % game.car_id)
+	check(str(game.player.spec.get("id", "")) == game.car_id, "and the car behind the menu is that car")
+	check(_press("CarPrev"), "previous-car arrow")
+	await _frames(3)
+	check(game.car_id == car_before, "and back again")
+	SaveData.data["owned"] = owned_before
 	check(_press("mode_sky"), "Sky Arena card is tappable")
 	await _frames(2)
 	check(game.state == game.State.MENU, "a card only selects, it doesn't start")
