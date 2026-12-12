@@ -7,7 +7,8 @@ AGE=1 to write the age-rating answers below (owner attests them).
 
 Text comes from store/listing.json + store/description.txt +
 store/review_notes.txt, so the listing and the repo can't drift apart.
-Left to the owner: price (Free), App Privacy answers ("Data Not Collected"),
+Also sets price Free and the content-rights answer.
+Left to the owner: App Privacy answers ("Data Not Collected"),
 review contact name/phone, and pressing Submit for Review.
 """
 import glob
@@ -230,6 +231,37 @@ def main():
         except urllib.error.HTTPError:
             print("AVAILABILITY not set (Pricing and Availability page)")
 
+    # --- content rights: OFL fonts + CC0 textures (store/APP_STORE.md) ------------
+    try:
+        patch("apps", app_id, {"contentRightsDeclaration": "USES_THIRD_PARTY_CONTENT"})
+        print("CONTENT RIGHTS third-party content, rights held")
+    except urllib.error.HTTPError:
+        print("CONTENT RIGHTS not set (App Information page)")
+
+    # --- price: Free (owner decision 20 Nov 2026) ----------------------------------
+    price_set = False
+    try:
+        sched = call("GET", f"/v1/apps/{app_id}/appPriceSchedule?include=manualPrices")
+        price_set = bool(sched.get("included"))
+    except urllib.error.HTTPError:
+        pass
+    if price_set:
+        print("PRICE schedule already exists (check it is Free)")
+    else:
+        try:
+            pts = get(f"/v1/apps/{app_id}/appPricePoints?filter[territory]=USA&limit=200")["data"]
+            free = next(p for p in pts if float(p["attributes"]["customerPrice"]) == 0.0)
+            call("POST", "/v1/appPriceSchedules", {"data": {"type": "appPriceSchedules", "relationships": {
+                "app": {"data": {"type": "apps", "id": app_id}},
+                "baseTerritory": {"data": {"type": "territories", "id": "USA"}},
+                "manualPrices": {"data": [{"type": "appPrices", "id": "${p0}"}]}}},
+                "included": [{"type": "appPrices", "id": "${p0}", "attributes": {"startDate": None},
+                              "relationships": {"appPricePoint": {"data": {"type": "appPricePoints", "id": free["id"]}}}}]})
+            price_set = True
+            print("PRICE Free")
+        except (urllib.error.HTTPError, StopIteration, KeyError):
+            print("PRICE not set (Pricing and Availability → Free)")
+
     # --- what Apple still needs ---------------------------------------------------
     try:
         rd = get(f"/v1/appStoreVersions/{vid}/appStoreReviewDetail").get("data") or {}
@@ -237,7 +269,8 @@ def main():
         rd = {}
     ra = rd.get("attributes", {})
     missing = [k for k in ("contactFirstName", "contactLastName", "contactPhone") if not ra.get(k)]
-    print("STILL NEEDED: price (Free), App Privacy questionnaire (not in the API)" + (", review contact " + ", ".join(missing) if missing else ""))
+    print("STILL NEEDED: App Privacy questionnaire (not in the API)" + ("" if price_set else ", price (Free)")
+          + (", review contact " + ", ".join(missing) if missing else ""))
     print("DONE – draft only; nothing was submitted for review.")
 
 

@@ -1,15 +1,15 @@
 # Fills in the NEVER STOP App Store listing for a version as a DRAFT (text,
 # categories, review notes, build, screenshots, optionally the age-rating
 # answers) from store/. It NEVER submits for review.
-# Price, App Privacy, review contact phone and Submit stay with the owner.
+# Also sets price Free + content rights. App Privacy, review contact phone and Submit stay with the owner.
 name: App Store listing
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "App Store version (e.g. 3.1.2)"
-        default: "3.1.2"
+        description: "App Store version (e.g. 3.4.2)"
+        default: "3.4.2"
       build:
         description: "Build number to attach (optional, must be processed)"
         default: ""
